@@ -1,0 +1,7 @@
+spring:
+  config:
+    import: "optional:file:./.env[.properties]"
+  datasource:
+    url: ${DB_URL:jdbc:postgresql://localhost:${DB_PORT:5432}/${DB_NAME:zhishu}}
+    username: ${DB_USERNAME:zhishu}
+    password: ${DB_PASSWORD}
