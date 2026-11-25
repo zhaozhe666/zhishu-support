@@ -5,3 +5,16 @@ spring:
     url: ${DB_URL:jdbc:postgresql://localhost:${DB_PORT:5432}/${DB_NAME:zhishu}}
     username: ${DB_USERNAME:zhishu}
     password: ${DB_PASSWORD}
+
+app:
+  admin-init:
+    # 管理员初始化开关，默认关闭；仅在 .env 中明确设置 ADMIN_INIT_ENABLED=true 时才会在启动时创建管理员。
+    # 首次启动创建管理员，重复启动保留原账号和密码。
+    enabled: ${ADMIN_INIT_ENABLED:false}
+    username: ${ADMIN_INIT_USERNAME:admin}
+    # 填在本地 .env 文件中：ADMIN_INIT_PASSWORD=<你的管理员密码>
+    password: ${ADMIN_INIT_PASSWORD:}
+  jwt:
+    # HS256 签名密钥，至少 32 字节；填在本地 .env 文件中：JWT_SECRET=<随机长字符串>
+    secret: ${JWT_SECRET:}
+    expiration-minutes: ${JWT_EXPIRATION_MINUTES:120}

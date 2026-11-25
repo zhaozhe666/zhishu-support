@@ -1,0 +1,91 @@
+package com.zhishu.support.common.exception;
+
+import jakarta.servlet.http.HttpServletRequest;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.context.MessageSourceResolvable;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.HttpStatusCode;
+import org.springframework.http.MediaType;
+import org.springframework.http.ProblemDetail;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.MethodArgumentNotValidException;
+import org.springframework.web.bind.annotation.ExceptionHandler;
+import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.web.server.ResponseStatusException;
+import org.springframework.web.context.request.ServletWebRequest;
+import org.springframework.web.context.request.WebRequest;
+import org.springframework.web.servlet.mvc.method.annotation.ResponseEntityExceptionHandler;
+
+import java.net.URI;
+import java.util.Objects;
+import java.util.stream.Collectors;
+
+/**
+ * 统一错误响应：所有异常以 application/problem+json 返回。
+ * 框架内置异常（含 ResponseStatusException）由父类按原状态码处理，这里只统一格式。
+ */
+@RestControllerAdvice
+public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
+
+    private static final Logger log = LoggerFactory.getLogger(GlobalExceptionHandler.class);
+
+    @Override
+    protected ResponseEntity<Object> handleMethodArgumentNotValid(MethodArgumentNotValidException ex,
+                                                                   HttpHeaders headers,
+                                                                   HttpStatusCode status,
+                                                                   WebRequest request) {
+        String detail = ex.getAllErrors().stream()
+                .map(MessageSourceResolvable::getDefaultMessage)
+                .filter(Objects::nonNull)
+                .distinct()
+                .collect(Collectors.joining("; "));
+        ProblemDetail problemDetail = ProblemDetail.forStatusAndDetail(status,
+                detail.isBlank() ? "请求参数校验失败" : detail);
+        return handleExceptionInternal(ex, problemDetail, headers, status, request);
+    }
+
+    @Override
+    protected ResponseEntity<Object> handleExceptionInternal(Exception ex,
+                                                             Object body,
+                                                             HttpHeaders headers,
+                                                             HttpStatusCode statusCode,
+                                                             WebRequest request) {
+        ProblemDetail problemDetail;
+        if (body instanceof ProblemDetail existing) {
+            problemDetail = existing;
+        } else if (statusCode.is5xxServerError()) {
+            problemDetail = ProblemDetail.forStatusAndDetail(statusCode, "服务器内部错误");
+        } else {
+            problemDetail = ProblemDetail.forStatusAndDetail(statusCode,
+                    ex.getMessage() != null ? ex.getMessage() : statusCode.toString());
+        }
+        // ResponseStatusException 的 message 带状态码前缀（如 401 UNAUTHORIZED "..."），detail 只保留原因本身
+        if (ex instanceof ResponseStatusException statusException && statusException.getReason() != null) {
+            problemDetail.setDetail(statusException.getReason());
+        }
+        if (problemDetail.getInstance() == null && request instanceof ServletWebRequest servletWebRequest) {
+            HttpServletRequest servletRequest = servletWebRequest.getRequest();
+            problemDetail.setInstance(URI.create(servletRequest.getRequestURI()));
+        }
+        if (problemDetail.getTitle() == null) {
+            problemDetail.setTitle(HttpStatus.valueOf(statusCode.value()).getReasonPhrase());
+        }
+        // 父类传入的 headers 可能是只读的（如 ResponseStatusException.getHeaders()），写入前转为可写副本
+        HttpHeaders responseHeaders = HttpHeaders.copyOf(headers);
+        if (statusCode.value() == HttpStatus.UNAUTHORIZED.value()) {
+            responseHeaders.set(HttpHeaders.WWW_AUTHENTICATE, "Bearer");
+        }
+        return ResponseEntity.status(statusCode)
+                .headers(responseHeaders)
+                .contentType(MediaType.APPLICATION_PROBLEM_JSON)
+                .body(problemDetail);
+    }
+
+    @ExceptionHandler(Exception.class)
+    public ResponseEntity<Object> handleUnexpected(Exception ex, WebRequest request) {
+        log.error("未处理的服务器异常", ex);
+        return handleExceptionInternal(ex, null, new HttpHeaders(), HttpStatus.INTERNAL_SERVER_ERROR, request);
+    }
+}
