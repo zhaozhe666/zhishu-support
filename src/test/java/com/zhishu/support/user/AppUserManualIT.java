@@ -74,7 +74,7 @@ class AppUserManualIT {
 
     @Test
     void deleteManualUserById() {
-        long userId = 2; // 把 0 改成要删除的测试用户 ID，例如 12L
+        long userId = 5; // 把 0 改成要删除的测试用户 ID，例如 12L
         AppUser user = findManualUser(userId);
 
         assertThat(appUserMapper.deleteById(userId)).isOne();

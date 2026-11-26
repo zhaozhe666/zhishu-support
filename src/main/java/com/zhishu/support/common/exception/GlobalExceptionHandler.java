@@ -19,6 +19,9 @@ import org.springframework.web.context.request.WebRequest;
 import org.springframework.web.servlet.mvc.method.annotation.ResponseEntityExceptionHandler;
 
 import java.net.URI;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.stream.Collectors;
 
@@ -43,6 +46,16 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
                 .collect(Collectors.joining("; "));
         ProblemDetail problemDetail = ProblemDetail.forStatusAndDetail(status,
                 detail.isBlank() ? "请求参数校验失败" : detail);
+        // 参数级错误列表：只暴露字段路径（列表/嵌套字段保留框架给出的完整路径）和提示，不含提交的原值
+        List<Map<String, String>> errors = ex.getBindingResult().getFieldErrors().stream()
+                .map(error -> {
+                    Map<String, String> item = new LinkedHashMap<>();
+                    item.put("field", error.getField());
+                    item.put("message", Objects.requireNonNullElse(error.getDefaultMessage(), ""));
+                    return item;
+                })
+                .toList();
+        problemDetail.setProperty("errors", errors);
         return handleExceptionInternal(ex, problemDetail, headers, status, request);
     }
 

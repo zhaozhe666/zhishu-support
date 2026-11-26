@@ -1,6 +1,12 @@
 package com.zhishu.support.user;
 
 import com.jayway.jsonpath.JsonPath;
+import com.nimbusds.jose.JOSEObjectType;
+import com.nimbusds.jose.JWSAlgorithm;
+import com.nimbusds.jose.JWSHeader;
+import com.nimbusds.jose.crypto.MACSigner;
+import com.nimbusds.jwt.JWTClaimsSet;
+import com.nimbusds.jwt.SignedJWT;
 import com.zhishu.support.auth.service.JwtService;
 import com.zhishu.support.user.entity.AppUser;
 import com.zhishu.support.user.mapper.AppUserMapper;
@@ -25,6 +31,7 @@ import org.testcontainers.utility.DockerImageName;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.Date;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
@@ -127,6 +134,33 @@ class CurrentUserTests {
     }
 
     @Test
+    void meRejectsTokenWithWrongOrMissingIssuer() throws Exception {
+        AppUser user = insertUser("me_iss", "ENABLED");
+        userRoleMapper.bindRole(user.getId(), roleMapper.findByCode("CUSTOMER").getId());
+        List<String> roles = List.of("CUSTOMER");
+
+        // 对照组：与下面两个令牌完全相同的构造方式，只有 iss 不同，必须 200
+        String ourIssuerToken = signToken(user, roles, "zhishu-support");
+        mockMvc.perform(get("/api/users/me").header(HttpHeaders.AUTHORIZATION, "Bearer " + ourIssuerToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.id").value(user.getId()))
+                .andExpect(jsonPath("$.username").value(user.getUsername()))
+                .andExpect(jsonPath("$.roles").value(containsInAnyOrder("CUSTOMER")));
+
+        // 签名有效、未过期，只是 iss 不是本服务
+        String foreignIssuerToken = signToken(user, roles, "different-application");
+        assertProblem(mockMvc.perform(get("/api/users/me")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + foreignIssuerToken))
+                        .andReturn(), 401, "令牌无效或已过期");
+
+        // 签名有效、未过期，但缺少 iss
+        String noIssuerToken = signToken(user, roles, null);
+        assertProblem(mockMvc.perform(get("/api/users/me")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + noIssuerToken))
+                        .andReturn(), 401, "令牌无效或已过期");
+    }
+
+    @Test
     void meRejectsDisabledAccountEvenWithValidToken() throws Exception {
         AppUser user = insertUser("me_dis", "ENABLED");
         String token = login(user.getUsername(), RAW_PASSWORD);
@@ -181,6 +215,28 @@ class CurrentUserTests {
                 .contentType(MediaType.APPLICATION_JSON)
                 .content("{\"username\":\"%s\",\"password\":\"wrong-password\"}".formatted(user.getUsername())))
                 .andReturn(), 401, "用户名或密码错误");
+    }
+
+    /**
+     * 在测试里用与生产签发完全相同的算法（HS256）、测试密钥、用户信息有效期自行签名，
+     * 只改变是否设置 iss 及其值；不修改令牌文本，也不给生产签发接口增加 issuer 参数。
+     * issuer 传 null 表示不写入 iss。
+     */
+    private static String signToken(AppUser user, List<String> roles, String issuer) throws Exception {
+        JWTClaimsSet.Builder claims = new JWTClaimsSet.Builder()
+                .subject(user.getUsername())
+                .claim("uid", user.getId())
+                .claim("roles", roles)
+                .issueTime(Date.from(Instant.now()))
+                .expirationTime(Date.from(Instant.now().plus(5, ChronoUnit.MINUTES)));
+        if (issuer != null) {
+            claims.issuer(issuer);
+        }
+        SignedJWT jwt = new SignedJWT(
+                new JWSHeader.Builder(JWSAlgorithm.HS256).type(JOSEObjectType.JWT).build(),
+                claims.build());
+        jwt.sign(new MACSigner(JWT_SECRET.getBytes(StandardCharsets.UTF_8)));
+        return jwt.serialize();
     }
 
     private String login(String username, String rawPassword) throws Exception {

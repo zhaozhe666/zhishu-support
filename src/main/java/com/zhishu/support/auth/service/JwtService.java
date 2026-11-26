@@ -68,7 +68,7 @@ public class JwtService {
     }
 
     /**
-     * 解析并校验 JWT（签名 + 过期时间），供后续认证过滤器使用。
+     * 解析并校验 JWT（签名 + 过期时间 + 签发者），供后续认证过滤器使用。
      */
     public ParsedToken parseToken(String token) {
         try {
@@ -80,6 +80,10 @@ public class JwtService {
             Date expiration = claims.getExpirationTime();
             if (expiration == null || expiration.toInstant().isBefore(Instant.now())) {
                 throw new JwtException("JWT 已过期");
+            }
+            // 只接受本服务签发的令牌：iss 缺失或不是 ISSUER 一律拒绝
+            if (!ISSUER.equals(claims.getIssuer())) {
+                throw new JwtException("JWT 签发者无效");
             }
             return new ParsedToken(
                     claims.getLongClaim("uid"),
