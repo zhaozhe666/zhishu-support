@@ -12,3 +12,10 @@ springdoc:
     path: /v3/api-docs
   swagger-ui:
     path: /swagger-ui/index.html
+
+app:
+  ticket:
+    auto-close:
+      enabled: true
+      scan-interval: PT1M
+      batch-size: 100

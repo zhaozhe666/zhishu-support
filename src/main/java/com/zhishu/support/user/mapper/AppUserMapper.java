@@ -27,4 +27,13 @@ public interface AppUserMapper extends BaseMapper<AppUser> {
             FOR UPDATE
             """)
     AppUser selectByIdForUpdate(@Param("id") Long id);
+
+    /** 在事务内固定用户资格，允许其他事务读取用户和插入以该用户为外键的记录。 */
+    @Select("""
+            SELECT id, username, password_hash, status, created_at
+            FROM app_user
+            WHERE id = #{id}
+            FOR SHARE
+            """)
+    AppUser selectByIdForShare(@Param("id") Long id);
 }
