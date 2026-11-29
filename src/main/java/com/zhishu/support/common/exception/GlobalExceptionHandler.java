@@ -68,6 +68,9 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
         ProblemDetail problemDetail;
         if (body instanceof ProblemDetail existing) {
             problemDetail = existing;
+        } else if (ex instanceof ResponseStatusException statusException) {
+            // 框架为 ErrorResponseException 传入 null，保留调用方在 ProblemDetail 上添加的安全字段。
+            problemDetail = statusException.getBody();
         } else if (statusCode.is5xxServerError()) {
             problemDetail = ProblemDetail.forStatusAndDetail(statusCode, "服务器内部错误");
         } else {

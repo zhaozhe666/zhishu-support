@@ -39,6 +39,7 @@ public class SecurityConfig {
                 .authorizeHttpRequests(auth -> auth
                         .requestMatchers(PUBLIC_PATHS).permitAll()
                         // 创建用户、设置角色、启用和停用账号仅管理员可用；JwtAuthenticationFilter 把数据库中的角色映射为 ROLE_ 前缀的权限
+                        .requestMatchers("/api/knowledge/documents", "/api/knowledge/documents/**").hasRole("ADMIN")
                         .requestMatchers(HttpMethod.POST, "/api/users", "/api/tickets/*/assign").hasRole("ADMIN")
                         .requestMatchers(HttpMethod.POST, "/api/tickets").hasRole("CUSTOMER")
                         .requestMatchers(HttpMethod.PUT, "/api/users/*/roles", "/api/users/*/status").hasRole("ADMIN")

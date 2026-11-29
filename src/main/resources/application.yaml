@@ -6,6 +6,10 @@ spring:
   flyway:
     enabled: true
     locations: classpath:db/migration
+  servlet:
+    multipart:
+      max-file-size: ${app.knowledge.import.max-file-size:10MB}
+      max-request-size: ${KNOWLEDGE_MULTIPART_MAX_REQUEST_SIZE:11MB}
 
 springdoc:
   api-docs:
@@ -14,6 +18,20 @@ springdoc:
     path: /swagger-ui/index.html
 
 app:
+  knowledge:
+    import:
+      storage-root: ${KNOWLEDGE_STORAGE_ROOT:uploads/knowledge}
+      # 优先按标题和段落分片；超长段落才按码点切分并重叠。不跨 Markdown 标题节或 PDF 页。
+      chunk-size: 700 # 单片上限（Unicode 码点）
+      overlap: 70 # 超长段落相邻窗口的重叠量（Unicode 码点）
+      max-chunks: 500 # 单篇文档的片段数上限，不是固定片段数
+    embedding:
+      # 文档导入与检索共用此模型；返回维度必须与 V6 的 vector(2048) 一致。
+      endpoint: ${KNOWLEDGE_EMBEDDING_ENDPOINT:https://api.hcnsec.cn/v1/embeddings}
+      model: Qwen3-Embedding-8B
+      dimensions: 2048
+      document-timeout: ${KNOWLEDGE_EMBEDDING_DOCUMENT_TIMEOUT:60s} # 上传/重处理的所有向量批次共用
+      api-key: ${KNOWLEDGE_EMBEDDING_API_KEY:} # 仅通过环境变量注入，默认留空
   ticket:
     auto-close:
       enabled: true

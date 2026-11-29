@@ -1,0 +1,152 @@
+package com.zhishu.support.knowledge.document;
+
+import com.zhishu.support.knowledge.KnowledgeFileType;
+import com.zhishu.support.knowledge.ingest.KnowledgeImportService;
+import com.zhishu.support.knowledge.persistence.KnowledgeChunkMapper;
+import com.zhishu.support.knowledge.persistence.KnowledgeDocumentMapper;
+import org.springframework.http.HttpStatus;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.server.ResponseStatusException;
+
+import java.util.List;
+
+@Service
+class KnowledgeDocumentTransactions {
+
+    private static final int INSERT_BATCH = 32;
+    private final KnowledgeDocumentMapper documents;
+    private final KnowledgeChunkMapper chunks;
+
+    KnowledgeDocumentTransactions(KnowledgeDocumentMapper documents, KnowledgeChunkMapper chunks) {
+        this.documents = documents;
+        this.chunks = chunks;
+    }
+
+    @Transactional(isolation = Isolation.READ_COMMITTED)
+    public Registration register(KnowledgeImportService.StagedDocument file, long uploaderId, String model) {
+        var newDocument = new KnowledgeDocumentMapper.NewDocument(file.originalName(), file.type(),
+                file.storageKey(), file.sizeBytes(), file.contentSha256());
+        Long id = documents.insertProcessing(newDocument, uploaderId, model);
+        if (id != null) {
+            return new Registration(id, null);
+        }
+        // 并发冲突的记录可能不在 INSERT 的快照中；独立 SELECT 读取其已提交的状态。
+        var existing = documents.findByContentSha256(file.contentSha256());
+        if (existing == null) {
+            throw new IllegalStateException("Conflicting knowledge document not found");
+        }
+        return new Registration(existing.id(), existing.status());
+    }
+
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    public KnowledgeDocumentService.DocumentPage list(int page, int size) {
+        var total = documents.countDocuments();
+        var items = documents.list(size, (page - 1L) * size).stream().map(KnowledgeDocumentService.DocumentSummary::from).toList();
+        return new KnowledgeDocumentService.DocumentPage(items, page, size, total);
+    }
+
+    @Transactional
+    public KnowledgeDocumentService.DocumentSummary setEnabled(long id, boolean enabled, String model) {
+        var document = requireLocked(id);
+        if (enabled) {
+            if (!"READY".equals(document.status())) {
+                if (!"DISABLED".equals(document.status()) || !model.equals(document.embeddingModel()) || !chunks.hasChunks(id)) {
+                    throw problem(HttpStatus.CONFLICT, id, document.status(), "文档尚无可启用的处理结果，请先完成重新处理");
+                }
+                documents.enable(id);
+            }
+        } else if (!"DISABLED".equals(document.status())) {
+            // 使已经领取任务的处理者失去写入资格，即使之后再次进入 PROCESSING。
+            documents.disable(id);
+        }
+        return KnowledgeDocumentService.DocumentSummary.from(documents.summary(id));
+    }
+
+    @Transactional
+    public ProcessingJob beginReprocess(long id) {
+        var document = requireLocked(id);
+        if ("PROCESSING".equals(document.status())) {
+            throw problem(HttpStatus.CONFLICT, id, document.status(), "知识文档正在处理，不能重复发起");
+        }
+        documents.beginReprocess(id);
+        return new ProcessingJob(id, document.processingVersion() + 1, "DISABLED".equals(document.status()),
+                document.name(), document.fileType(), document.fileSize(), document.storageKey());
+    }
+
+    @Transactional
+    public void complete(ProcessingJob job, String model, List<KnowledgeChunkMapper.NewChunk> prepared) {
+        if (prepared.isEmpty()) {
+            throw new IllegalStateException("No knowledge chunks to publish");
+        }
+        // 先获取本次发布资格。状态、删除旧片段、写入所有新片段在同一事务中提交。
+        if (documents.publish(job.id(), job.version(), job.successStatus(), model) != 1) {
+            throw superseded(job.id());
+        }
+        chunks.deleteForDocument(job.id());
+        for (int i = 0; i < prepared.size(); i += INSERT_BATCH) {
+            var batch = prepared.subList(i, Math.min(i + INSERT_BATCH, prepared.size()));
+            if (chunks.insertBatch(job.id(), batch) != batch.size()) {
+                throw new IllegalStateException("Knowledge chunk insert count mismatch");
+            }
+        }
+    }
+
+    @Transactional
+    public void fail(ProcessingJob job, String error) {
+        if (documents.markFailed(job.id(), job.version(), job.failureStatus(), error) != 1) {
+            throw superseded(job.id());
+        }
+    }
+
+    private KnowledgeDocumentMapper.LockedDocument requireLocked(long id) {
+        var document = documents.lock(id);
+        if (document == null) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "知识文档不存在");
+        }
+        return document;
+    }
+
+    private SupersededProcessing superseded(long id) {
+        var current = documents.findState(id);
+        return new SupersededProcessing(id, current == null ? null : current.status());
+    }
+
+    static ResponseStatusException problem(HttpStatus code, long id, String currentStatus, String detail) {
+        var error = new ResponseStatusException(code, detail);
+        error.getBody().setProperty("documentId", id);
+        if (currentStatus != null) {
+            error.getBody().setProperty("documentStatus", currentStatus);
+        }
+        return error;
+    }
+
+    record Registration(long documentId, String existingStatus) {
+    }
+
+    record ProcessingJob(long id, long version, boolean keepDisabled, String name, KnowledgeFileType type,
+                         long sizeBytes, String storageKey) {
+        String successStatus() {
+            return keepDisabled ? "DISABLED" : "READY";
+        }
+
+        String failureStatus() {
+            return keepDisabled ? "DISABLED" : "FAILED";
+        }
+    }
+
+    static final class SupersededProcessing extends RuntimeException {
+        private final long id;
+        private final String status;
+
+        SupersededProcessing(long id, String status) {
+            this.id = id;
+            this.status = status;
+        }
+
+        ResponseStatusException asProblem() {
+            return problem(HttpStatus.CONFLICT, id, status, "本次处理已被后续管理操作取消，未发布片段");
+        }
+    }
+}

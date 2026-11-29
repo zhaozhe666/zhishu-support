@@ -98,8 +98,8 @@ class TicketPersistenceTests {
     private TicketHistoryMapper historyMapper;
 
     @Test
-    void emptyDatabaseMigratesThroughV5() {
-        assertAppliedVersions(flyway, "1", "2", "3", "4", "5");
+    void emptyDatabaseMigratesThroughV8() {
+        assertAppliedVersions(flyway, "1", "2", "3", "4", "5", "6", "7", "8");
         assertTicketTables(jdbc);
         assertThat(jdbc.queryForObject("""
                 SELECT character_maximum_length FROM information_schema.columns
@@ -347,7 +347,7 @@ class TicketPersistenceTests {
                 """, waitingId, userId);
 
         OffsetDateTime beforeMigration = upgrade.queryForObject("SELECT clock_timestamp()", OffsetDateTime.class);
-        Flyway v5 = Flyway.configure().dataSource(dataSource).defaultSchema(schema).load();
+        Flyway v5 = Flyway.configure().dataSource(dataSource).defaultSchema(schema).target("5").load();
         assertThat(v5.migrate().migrationsExecuted).isOne();
         assertAppliedVersions(v5, "1", "2", "3", "4", "5");
         OffsetDateTime afterMigration = upgrade.queryForObject("SELECT clock_timestamp()", OffsetDateTime.class);

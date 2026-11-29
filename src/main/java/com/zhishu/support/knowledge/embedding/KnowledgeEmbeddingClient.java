@@ -1,0 +1,11 @@
+package com.zhishu.support.knowledge.embedding;
+
+import java.time.Duration;
+import java.util.List;
+
+/** 调用方传入同一模型；按输入顺序返回向量。用于替换传输层而不改变导入或召回流程。 */
+public interface KnowledgeEmbeddingClient {
+
+    /** timeout 是本批请求的上限，可小于配置的单批超时。 */
+    List<float[]> embed(String model, List<String> inputs, Duration timeout);
+}
