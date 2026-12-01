@@ -26,7 +26,7 @@ import static org.springframework.http.HttpMethod.POST;
 
 class KnowledgeEmbeddingClientTests {
 
-    private static final String MODEL = "Qwen3-Embedding-8B";
+    private static final String MODEL = "Qwen/Qwen3-Embedding-8B";
     private static final String ENDPOINT = "https://example.invalid/v1/embeddings";
     private final RestClient.Builder builder = RestClient.builder();
     private final MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
@@ -38,10 +38,10 @@ class KnowledgeEmbeddingClientTests {
         server.expect(requestTo(ENDPOINT)).andExpect(method(POST))
                 .andExpect(header("Authorization", "Bearer test-only-token"))
                 .andExpect(content().json("""
-                        {"model":"Qwen3-Embedding-8B","input":["正文","问题"]}
+                        {"model":"Qwen/Qwen3-Embedding-8B","input":["正文","问题"],"dimensions":2048}
                         """, org.springframework.test.json.JsonCompareMode.STRICT))
                 .andRespond(withSuccess("""
-                        {"model":"Qwen3-Embedding-8B","data":[{"index":1,"embedding":%s},{"index":0,"embedding":%s}]}
+                        {"model":"Qwen/Qwen3-Embedding-8B","data":[{"index":1,"embedding":%s},{"index":0,"embedding":%s}]}
                         """.formatted(jsonVector("2"), jsonVector("1")), MediaType.APPLICATION_JSON));
         var result = new KnowledgeEmbeddings(properties, http).documentVectors(List.of("正文", "问题"));
         assertThat(result.getFirst()).startsWith("[1.0,");
@@ -56,7 +56,7 @@ class KnowledgeEmbeddingClientTests {
                 {"model":"UNEXPECTED_PRIVATE_MODEL","data":[{"index":0,"embedding":%s}]}
                 """.formatted(jsonVector("1")), MediaType.APPLICATION_JSON));
         server.expect(requestTo(ENDPOINT)).andRespond(withSuccess("""
-                {"model":"Qwen3-Embedding-8B","data":[{"index":0,"embedding":[1,2]}]}
+                {"model":"Qwen/Qwen3-Embedding-8B","data":[{"index":0,"embedding":[1,2]}]}
                 """, MediaType.APPLICATION_JSON));
         for (int i = 0; i < 2; i++) {
             assertThatThrownBy(() -> http.embed(MODEL, List.of("正文"), Duration.ofSeconds(30)))

@@ -109,6 +109,25 @@ class CurrentUserTests {
     }
 
     @Test
+    void securityChainIsStatelessAndNeverCreatesSession() throws Exception {
+        // 默认会话策略下，未认证访问受保护接口会由 HttpSessionRequestCache 创建 Session 保存原请求；无状态配置下不应创建
+        MvcResult unauthenticated = mockMvc.perform(get("/api/users/me")).andReturn();
+        assertThat(unauthenticated.getResponse().getStatus()).isEqualTo(401);
+        assertThat(unauthenticated.getRequest().getSession(false)).isNull();
+
+        // 携带有效 JWT 的请求同样不创建 Session，也不下发 Cookie
+        AppUser user = insertUser("me_sess", "ENABLED");
+        userRoleMapper.bindRole(user.getId(), roleMapper.findByCode("CUSTOMER").getId());
+        String token = login(user.getUsername(), RAW_PASSWORD);
+        MvcResult authenticated = mockMvc.perform(get("/api/users/me")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + token))
+                .andExpect(status().isOk())
+                .andReturn();
+        assertThat(authenticated.getRequest().getSession(false)).isNull();
+        assertThat(authenticated.getResponse().getHeader(HttpHeaders.SET_COOKIE)).isNull();
+    }
+
+    @Test
     void meRejectsInvalidToken() throws Exception {
         assertProblem(mockMvc.perform(get("/api/users/me")
                         .header(HttpHeaders.AUTHORIZATION, "Bearer not-a-valid-token"))

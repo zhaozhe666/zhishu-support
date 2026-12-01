@@ -51,8 +51,8 @@ class HttpKnowledgeEmbeddingClient implements KnowledgeEmbeddingClient {
             return restClient.apply(timeout).post().uri(properties.endpoint())
                     .headers(headers -> headers.setBearerAuth(properties.apiKey()))
                     .contentType(MediaType.APPLICATION_JSON).accept(MediaType.APPLICATION_JSON)
-                    // 第一步未发送 dimensions；沿用同一线协议，检查返回值而非要求网关截断。
-                    .body(Map.of("model", model, "input", inputs))
+                    // MRL 模型默认输出原生维度（Qwen3-8B 为 4096），必须显式要求与 vector(2048) 一致的维度。
+                    .body(Map.of("model", model, "input", inputs, "dimensions", properties.dimensions()))
                     .exchange((request, response) -> {
                         if (!response.getStatusCode().is2xxSuccessful()) {
                             throw KnowledgeEmbeddings.badResponse();

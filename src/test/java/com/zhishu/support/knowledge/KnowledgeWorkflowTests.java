@@ -80,7 +80,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 class KnowledgeWorkflowTests {
 
     private static final String PATH = "/api/knowledge/documents";
-    private static final String MODEL = "Qwen3-Embedding-8B";
+    private static final String MODEL = "Qwen/Qwen3-Embedding-8B";
     private static final String SECRET = UUID.randomUUID() + "-" + UUID.randomUUID();
     private static final String QUESTION = "忘记账户密码怎么重置？";
     private static final String RELEVANT = "在登录页通过邮箱验证码重置密码。";
@@ -306,7 +306,7 @@ class KnowledgeWorkflowTests {
                                                 embedding_model, content_sha256, error_message)
                 VALUES ('old.txt', 'TXT', ?, 10, 'FAILED', ?, ?, ?, 'old failure') RETURNING id
                 """, Long.class, UUID.randomUUID() + ".txt", owner, MODEL, hash);
-        Flyway v8 = Flyway.configure().dataSource(ds).defaultSchema(schema).load();
+        Flyway v8 = Flyway.configure().dataSource(ds).defaultSchema(schema).target("8").load();
         assertThat(v8.migrate().migrationsExecuted).isOne();
         assertThat(upgrade.queryForMap("SELECT content_sha256, status, processing_version, error_message FROM knowledge_document WHERE id=?", id))
                 .containsEntry("content_sha256", hash).containsEntry("status", "FAILED")

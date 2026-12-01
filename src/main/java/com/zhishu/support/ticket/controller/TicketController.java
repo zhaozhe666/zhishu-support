@@ -5,6 +5,7 @@ import com.zhishu.support.common.config.OpenApiConfig;
 import com.zhishu.support.ticket.dto.AssignTicketRequest;
 import com.zhishu.support.ticket.dto.CreateTicketMessageRequest;
 import com.zhishu.support.ticket.dto.CreateTicketRequest;
+import com.zhishu.support.ticket.dto.ReopenTicketRequest;
 import com.zhishu.support.ticket.dto.TicketDetailResponse;
 import com.zhishu.support.ticket.dto.TicketHistoryResponse;
 import com.zhishu.support.ticket.dto.TicketMessageResponse;
@@ -144,28 +145,29 @@ public class TicketController {
     }
 
     @Operation(summary = "发送工单消息", description = "负责客服在处理中回复后，工单进入待客户确认。"
-            + "客服每次回复重新计算连续 72 小时的自动关闭期限。创建者补充后回到处理中并取消本轮期限。发送者和类型由服务端确定。",
+            + "客服每次回复重新计算连续 72 小时的自动关闭期限。创建者补充后回到处理中并取消本轮期限。发送者和类型由服务端确定。仅客服正式回复可携带 suggestionId；关联后按正文判定采纳类型。",
             requestBody = @io.swagger.v3.oas.annotations.parameters.RequestBody(required = true,
                     content = @Content(mediaType = MediaType.APPLICATION_JSON_VALUE,
                             schema = @Schema(implementation = CreateTicketMessageRequest.class),
                             examples = {
                                     @ExampleObject(name = "客服回复", value = "{\"content\":\"已重置登录配置，请重试。\"}"),
+                                    @ExampleObject(name = "关联 AI 建议", value = "{\"content\":\"请在登录页重设密码。\",\"suggestionId\":18}"),
                                     @ExampleObject(name = "客户补充", value = "{\"content\":\"重试后仍出现同样的提示。\"}")
                             })))
     @ApiResponse(responseCode = "201", description = "消息已保存，工单状态已更新", useReturnTypeSchema = true)
     @ApiResponse(responseCode = "400", description = "消息请求无效")
-    @ApiResponse(responseCode = "403", description = "工单可见，但当前用户不是创建者或负责客服")
-    @ApiResponse(responseCode = "404", description = "工单不存在或当前用户不可见")
-    @ApiResponse(responseCode = "409", description = "当前状态不允许此消息动作或工单已被并发更新")
+    @ApiResponse(responseCode = "403", description = "工单可见，但当前用户不能发送，或客户补充尝试关联建议")
+    @ApiResponse(responseCode = "404", description = "工单不可见，或关联的 AI 建议不属于本工单")
+    @ApiResponse(responseCode = "409", description = "当前状态不允许此消息动作，工单已被并发更新，或建议不可用/反馈冲突")
     @PostMapping("/{id}/messages")
     @ResponseStatus(HttpStatus.CREATED)
     public TicketMessageResponse sendMessage(@AuthenticationPrincipal LoginUser user,
                                              @PathVariable @Positive(message = "工单 ID 必须大于 0") long id,
                                              @Valid @RequestBody CreateTicketMessageRequest request) {
-        return ticketService.sendMessage(user, id, request.content());
+        return ticketService.sendMessage(user, id, request.content(), request.suggestionId());
     }
 
-    @Operation(summary = "查询工单消息", description = "沿用工单详情的归属校验，按时间和 ID 升序返回。")
+    @Operation(summary = "查询工单消息", description = "沿用工单详情的归属校验，按时间和 ID 升序返回；关联建议 ID 仅向当前负责客服展示。")
     @ApiResponse(responseCode = "200", description = "工单消息",
             content = @Content(mediaType = MediaType.APPLICATION_JSON_VALUE,
                     array = @ArraySchema(schema = @Schema(implementation = TicketMessageResponse.class)),
@@ -203,7 +205,7 @@ public class TicketController {
             + "必须提交说明，说明会保存为客户消息。工单回到处理中，保留原负责人。已关闭的工单无法重新打开。",
             requestBody = @io.swagger.v3.oas.annotations.parameters.RequestBody(required = true,
                     content = @Content(mediaType = MediaType.APPLICATION_JSON_VALUE,
-                            schema = @Schema(implementation = CreateTicketMessageRequest.class),
+                            schema = @Schema(implementation = ReopenTicketRequest.class),
                             examples = @ExampleObject(name = "客户重开说明",
                                     value = "{\"content\":\"更新后，原来的登录问题再次出现。\"}"))))
     @ApiResponse(responseCode = "200", description = "已重新打开并保存说明", useReturnTypeSchema = true)
@@ -214,7 +216,7 @@ public class TicketController {
     @PostMapping("/{id}/reopen")
     public TicketDetailResponse reopen(@AuthenticationPrincipal LoginUser user,
                                        @PathVariable @Positive(message = "工单 ID 必须大于 0") long id,
-                                       @Valid @RequestBody CreateTicketMessageRequest request) {
+                                       @Valid @RequestBody ReopenTicketRequest request) {
         return ticketService.reopen(user, id, request.content());
     }
 

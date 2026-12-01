@@ -27,12 +27,24 @@ app:
       max-chunks: 500 # 单篇文档的片段数上限，不是固定片段数
     embedding:
       # 文档导入与检索共用此模型；返回维度必须与 V6 的 vector(2048) 一致。
-      endpoint: ${KNOWLEDGE_EMBEDDING_ENDPOINT:https://api.hcnsec.cn/v1/embeddings}
-      model: Qwen3-Embedding-8B
+      endpoint: ${KNOWLEDGE_EMBEDDING_ENDPOINT:https://api.siliconflow.cn/v1/embeddings}
+      model: Qwen/Qwen3-Embedding-8B
       dimensions: 2048
       document-timeout: ${KNOWLEDGE_EMBEDDING_DOCUMENT_TIMEOUT:60s} # 上传/重处理的所有向量批次共用
       api-key: ${KNOWLEDGE_EMBEDDING_API_KEY:} # 仅通过环境变量注入，默认留空
   ticket:
+    ai-suggestions:
+      retrieval:
+        # 第五周隔离冒烟的初始候选，须用更多样本验证，不是生产阈值结论。
+        top-k: ${TICKET_AI_SUGGESTIONS_TOP_K:3}
+        min-score: ${TICKET_AI_SUGGESTIONS_MIN_SCORE:0.68}
+      chat:
+        # Chat 单独配置；endpoint 填供应商完整的 HTTPS Chat Completions 地址。
+        endpoint: ${TICKET_AI_SUGGESTIONS_CHAT_ENDPOINT:}
+        model: ${TICKET_AI_SUGGESTIONS_CHAT_MODEL:}
+        api-key: ${TICKET_AI_SUGGESTIONS_CHAT_API_KEY:}
+        connect-timeout: ${TICKET_AI_SUGGESTIONS_CHAT_CONNECT_TIMEOUT:5s}
+        read-timeout: ${TICKET_AI_SUGGESTIONS_CHAT_READ_TIMEOUT:30s}
     auto-close:
       enabled: true
       scan-interval: PT1M

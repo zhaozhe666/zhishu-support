@@ -408,7 +408,8 @@ class TicketWorkflowTests {
         for (String body : List.of("{}", "{\"content\":null}", "{\"content\":\"\"}", "{\"content\":\" \\n\\t\\u00a0\\u3000\"}",
                 "{\"content\":\"故障\\u0000信息\"}", "{\"content\":123}", "{\"content\":\"" + "长".repeat(10001) + "\"}",
                 "{\"content\":\"回复\",\"senderId\":9}", "{\"content\":\"回复\",\"senderType\":\"CUSTOMER\"}",
-                "{\"content\":\"回复\",\"suggestionId\":9}")) {
+                "{\"content\":\"回复\",\"suggestionId\":0}", "{\"content\":\"回复\",\"suggestionId\":\"9\"}",
+                "{\"content\":\"回复\",\"suggestionId\":9.5}")) {
             assertProblem(messageRequest(ticketId, body).with(bearer(agent)), 400);
         }
         expectNoMessageChange(ticketId);

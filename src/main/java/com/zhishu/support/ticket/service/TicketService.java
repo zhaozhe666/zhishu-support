@@ -22,6 +22,7 @@ import com.zhishu.support.ticket.mapper.TicketMapper;
 import com.zhishu.support.ticket.mapper.TicketMapper.AutoCloseCandidate;
 import com.zhishu.support.ticket.mapper.TicketMessageMapper;
 import com.zhishu.support.ticket.service.TicketStateMachine.Action;
+import com.zhishu.support.ticket.suggestion.TicketAiSuggestionFeedbackService;
 import com.zhishu.support.user.entity.AppUser;
 import com.zhishu.support.user.mapper.AppUserMapper;
 import com.zhishu.support.user.mapper.UserRoleMapper;
@@ -45,15 +46,17 @@ public class TicketService {
     private final TicketMessageMapper messageMapper;
     private final AppUserMapper appUserMapper;
     private final UserRoleMapper userRoleMapper;
+    private final TicketAiSuggestionFeedbackService suggestionFeedback;
 
     public TicketService(TicketMapper ticketMapper, TicketHistoryMapper historyMapper,
                          TicketMessageMapper messageMapper, AppUserMapper appUserMapper,
-                         UserRoleMapper userRoleMapper) {
+                         UserRoleMapper userRoleMapper, TicketAiSuggestionFeedbackService suggestionFeedback) {
         this.ticketMapper = ticketMapper;
         this.historyMapper = historyMapper;
         this.messageMapper = messageMapper;
         this.appUserMapper = appUserMapper;
         this.userRoleMapper = userRoleMapper;
+        this.suggestionFeedback = suggestionFeedback;
     }
 
     @Transactional
@@ -124,7 +127,7 @@ public class TicketService {
     }
 
     @Transactional(isolation = Isolation.READ_COMMITTED)
-    public TicketMessageResponse sendMessage(LoginUser user, long id, String content) {
+    public TicketMessageResponse sendMessage(LoginUser user, long id, String content, Long suggestionId) {
         Ticket ticket = requireVisibleTicket(user, id);
         ReadScope scope = ReadScope.from(user);
         boolean assignedAgent = scope.isAssignedAgent(ticket);
@@ -136,12 +139,19 @@ public class TicketService {
         // 同时是创建者和负责客服时，按当前状态允许的动作确定发送身份。
         boolean reply = assignedAgent && (!creator
                 || TicketStateMachine.nextStatus(ticket.getStatus(), Action.REPLY).isPresent());
+        if (suggestionId != null && !reply) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "客户补充不能关联 AI 建议");
+        }
         Action action = reply ? Action.REPLY : Action.SUPPLEMENT;
         TicketStatus nextStatus = requireTransition(ticket, action);
         Ticket updated = applyTransition(ticket, nextStatus, ticket.getAssigneeId(), user.userId());
 
+        // 状态的乐观更新先锁住工单行；反馈绑定与消息写入共享这个事务。
+        if (suggestionId != null) {
+            suggestionFeedback.bindToReply(user, id, suggestionId, content);
+        }
         return toMessageResponse(appendMessage(updated, user.userId(),
-                reply ? TicketSenderType.AGENT : TicketSenderType.CUSTOMER, content));
+                reply ? TicketSenderType.AGENT : TicketSenderType.CUSTOMER, content, suggestionId), reply);
     }
 
     @Transactional(isolation = Isolation.READ_COMMITTED)
@@ -152,7 +162,7 @@ public class TicketService {
     @Transactional(isolation = Isolation.READ_COMMITTED)
     public TicketDetailResponse reopen(LoginUser user, long id, String content) {
         Ticket updated = applyCreatorAction(user, id, Action.REOPEN);
-        appendMessage(updated, user.userId(), TicketSenderType.CUSTOMER, content);
+        appendMessage(updated, user.userId(), TicketSenderType.CUSTOMER, content, null);
         return toDetail(updated);
     }
 
@@ -190,13 +200,14 @@ public class TicketService {
 
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public List<TicketMessageResponse> messages(LoginUser user, long id) {
-        requireVisibleTicket(user, id);
-        return messageMapper.findByTicketId(id).stream().map(TicketService::toMessageResponse).toList();
+        Ticket ticket = requireVisibleTicket(user, id);
+        boolean showSuggestion = ReadScope.from(user).isAssignedAgent(ticket);
+        return messageMapper.findByTicketId(id).stream().map(message -> toMessageResponse(message, showSuggestion)).toList();
     }
 
-    private static TicketMessageResponse toMessageResponse(TicketMessage message) {
+    private static TicketMessageResponse toMessageResponse(TicketMessage message, boolean showSuggestion) {
         return new TicketMessageResponse(message.getId(), message.getSenderId(), message.getSenderType(),
-                message.getContent(), message.getCreatedAt());
+                message.getContent(), message.getCreatedAt(), showSuggestion ? message.getSuggestionId() : null);
     }
 
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
@@ -261,12 +272,14 @@ public class TicketService {
         historyMapper.insert(entry);
     }
 
-    private TicketMessage appendMessage(Ticket updated, long senderId, TicketSenderType senderType, String content) {
+    private TicketMessage appendMessage(Ticket updated, long senderId, TicketSenderType senderType, String content,
+                                        Long suggestionId) {
         TicketMessage message = new TicketMessage();
         message.setTicketId(updated.getId());
         message.setSenderId(senderId);
         message.setSenderType(senderType);
         message.setContent(content);
+        message.setSuggestionId(suggestionId);
         message.setCreatedAt(updated.getUpdatedAt());
         messageMapper.insert(message);
         return message;

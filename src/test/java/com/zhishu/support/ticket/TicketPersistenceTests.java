@@ -98,13 +98,61 @@ class TicketPersistenceTests {
     private TicketHistoryMapper historyMapper;
 
     @Test
-    void emptyDatabaseMigratesThroughV8() {
-        assertAppliedVersions(flyway, "1", "2", "3", "4", "5", "6", "7", "8");
+    void emptyDatabaseMigratesThroughV10() {
+        assertAppliedVersions(flyway, "1", "2", "3", "4", "5", "6", "7", "8", "9", "10");
         assertTicketTables(jdbc);
         assertThat(jdbc.queryForObject("""
                 SELECT character_maximum_length FROM information_schema.columns
                 WHERE table_schema = current_schema() AND table_name = 'ticket' AND column_name = 'category_custom_name'
                 """, Integer.class)).isEqualTo(100);
+    }
+
+    @Test
+    void v9AddsSuggestionTablesWithoutChangingExistingTicketsOrMessages() {
+        String schema = "ticket_ai_upgrade_v9";
+        var dataSource = schemaDataSource(schema);
+        Flyway v8 = Flyway.configure().dataSource(dataSource).defaultSchema(schema).target("8").load();
+        assertThat(v8.migrate().migrationsExecuted).isEqualTo(8);
+        var upgrade = new JdbcTemplate(dataSource);
+        long customer = insertLegacyUser(upgrade);
+        long ticket = upgrade.queryForObject("""
+                INSERT INTO ticket (product, category, title, description, priority, customer_id)
+                VALUES ('旧产品', 'ACCOUNT_LOGIN', '旧工单', '旧描述', 'MEDIUM', ?) RETURNING id
+                """, Long.class, customer);
+        upgrade.update("INSERT INTO ticket_message(ticket_id, sender_type, content) VALUES (?, 'SYSTEM', '旧消息')", ticket);
+        Flyway v9 = Flyway.configure().dataSource(dataSource).defaultSchema(schema).target("9").load();
+        assertThat(v9.migrate().migrationsExecuted).isOne();
+        assertThat(upgrade.queryForObject("SELECT title FROM ticket WHERE id=?", String.class, ticket)).isEqualTo("旧工单");
+        assertThat(upgrade.queryForObject("SELECT content FROM ticket_message WHERE ticket_id=?", String.class, ticket)).isEqualTo("旧消息");
+        assertThat(upgrade.queryForObject("SELECT count(*) FROM ai_suggestion", Long.class)).isZero();
+        assertThat(upgrade.queryForObject("SELECT count(*) FROM ai_suggestion_citation", Long.class)).isZero();
+    }
+
+    @Test
+    void v10PreservesExistingSuggestionsAndPlainMessagesAndReusesV3Column() {
+        String schema = "ticket_ai_feedback_upgrade_v10";
+        var dataSource = schemaDataSource(schema);
+        var v9 = Flyway.configure().dataSource(dataSource).defaultSchema(schema).target("9").load();
+        assertThat(v9.migrate().migrationsExecuted).isEqualTo(9);
+        var upgrade = new JdbcTemplate(dataSource);
+        long user = insertLegacyUser(upgrade);
+        long ticket = upgrade.queryForObject("""
+                INSERT INTO ticket (product, category, title, description, priority, customer_id)
+                VALUES ('旧产品', 'ACCOUNT_LOGIN', '旧工单', '旧描述', 'MEDIUM', ?) RETURNING id
+                """, Long.class, user);
+        long message = upgrade.queryForObject("""
+                INSERT INTO ticket_message(ticket_id, sender_type, content) VALUES (?, 'SYSTEM', '旧消息') RETURNING id
+                """, Long.class, ticket);
+        long suggestion = upgrade.queryForObject("""
+                INSERT INTO ai_suggestion(ticket_id,generator_id,query_text,content,embedding_model,chat_model,top_k,threshold,result)
+                VALUES (?,?,'旧问题','旧草稿','embedding','chat',3,0.68,'GENERATED') RETURNING id
+                """, Long.class, ticket, user);
+        var v10 = Flyway.configure().dataSource(dataSource).defaultSchema(schema).target("10").load();
+        assertThat(v10.migrate().migrationsExecuted).isOne();
+        assertThat(upgrade.queryForMap("SELECT content, suggestion_id FROM ticket_message WHERE id=?", message))
+                .containsEntry("content", "旧消息").containsEntry("suggestion_id", null);
+        assertThat(upgrade.queryForMap("SELECT content, feedback FROM ai_suggestion WHERE id=?", suggestion))
+                .containsEntry("content", "旧草稿").containsEntry("feedback", null);
     }
 
     @Test

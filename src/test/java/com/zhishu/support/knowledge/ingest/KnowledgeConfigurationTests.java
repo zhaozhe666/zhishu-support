@@ -44,8 +44,8 @@ class KnowledgeConfigurationTests {
             assertThat(context).hasNotFailed();
             var embedding = context.getBean(KnowledgeEmbeddingProperties.class);
             var imports = context.getBean(KnowledgeImportProperties.class);
-            assertThat(embedding.endpoint()).isEqualTo(URI.create("https://api.hcnsec.cn/v1/embeddings"));
-            assertThat(embedding.model()).isEqualTo("Qwen3-Embedding-8B");
+            assertThat(embedding.endpoint()).isEqualTo(URI.create("https://api.siliconflow.cn/v1/embeddings"));
+            assertThat(embedding.model()).isEqualTo("Qwen/Qwen3-Embedding-8B");
             assertThat(embedding.dimensions()).isEqualTo(2048);
             assertThat(embedding.apiKey()).isEmpty();
             assertThat(embedding.documentTimeout()).isEqualTo(Duration.ofSeconds(60));
