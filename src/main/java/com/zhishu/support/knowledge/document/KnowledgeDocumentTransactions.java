@@ -15,6 +15,7 @@ import org.springframework.web.server.ResponseStatusException;
 
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 
 @Service
 class KnowledgeDocumentTransactions {
@@ -66,6 +67,7 @@ class KnowledgeDocumentTransactions {
         } else if (!"DISABLED".equals(document.status())) {
             // 使已经领取任务的处理者失去写入资格，即使之后再次进入 PROCESSING。
             documents.disable(id);
+            auditCustomerWithdrawal(operatorId, document, "DISABLE");
         }
         var saved = documents.summary(id);
         if (!document.status().equals(saved.status())) {
@@ -76,12 +78,39 @@ class KnowledgeDocumentTransactions {
     }
 
     @Transactional
+    public KnowledgeDocumentService.DocumentSummary setVisibility(long operatorId, long id, boolean published,
+                                                                  Long reviewedVersion) {
+        var document = requireLocked(id);
+        long currentVersion = document.processingVersion();
+        Long nextVersion = null;
+        if (published) {
+            if (!"READY".equals(document.status())) {
+                throw problem(HttpStatus.CONFLICT, id, document.status(), "只有处理完成（READY）的文档可以发布给客户");
+            }
+            if (!Objects.equals(reviewedVersion, currentVersion)) {
+                var error = problem(HttpStatus.CONFLICT, id, document.status(), "文档处理版本已变更，请重新审核后发布");
+                error.getBody().setProperty("processingVersion", currentVersion);
+                throw error;
+            }
+            nextVersion = reviewedVersion;
+        }
+        if (!Objects.equals(document.customerPublishedVersion(), nextVersion)) {
+            if (documents.setCustomerPublishedVersion(id, currentVersion, nextVersion) != 1) {
+                throw new IllegalStateException("Locked document visibility update count mismatch");
+            }
+            auditVisibility(operatorId, id, currentVersion, published, "MANUAL");
+        }
+        return KnowledgeDocumentService.DocumentSummary.from(documents.summary(id));
+    }
+
+    @Transactional
     public ProcessingJob beginReprocess(long operatorId, long id) {
         var document = requireLocked(id);
         if ("PROCESSING".equals(document.status())) {
             throw problem(HttpStatus.CONFLICT, id, document.status(), "知识文档正在处理，不能重复发起");
         }
         documents.beginReprocess(id);
+        auditCustomerWithdrawal(operatorId, document, "REPROCESS");
         return new ProcessingJob(id, document.processingVersion() + 1, "DISABLED".equals(document.status()),
                 document.name(), document.fileType(), document.fileSize(), document.storageKey(), operatorId, true);
     }
@@ -91,7 +120,7 @@ class KnowledgeDocumentTransactions {
         if (prepared.isEmpty()) {
             throw new IllegalStateException("No knowledge chunks to publish");
         }
-        // 先获取本次发布资格。状态、删除旧片段、写入所有新片段在同一事务中提交。
+        // 先确认本次任务仍有资格提交处理结果，再在同一事务中替换片段；不对客户发布。
         if (documents.publish(job.id(), job.version(), job.successStatus(), model) != 1) {
             throw superseded(job.id());
         }
@@ -124,6 +153,17 @@ class KnowledgeDocumentTransactions {
         if (documents.markFailed(job.id(), job.version(), job.failureStatus(), error) != 1) {
             throw superseded(job.id());
         }
+    }
+
+    private void auditCustomerWithdrawal(long operatorId, KnowledgeDocumentMapper.LockedDocument document, String trigger) {
+        if (document.customerPublishedVersion() != null) {
+            auditVisibility(operatorId, document.id(), document.customerPublishedVersion(), false, trigger);
+        }
+    }
+
+    private void auditVisibility(long operatorId, long id, long version, boolean published, String trigger) {
+        auditService.logSuccessInTransaction(operatorId, AuditAction.CHANGE_DOCUMENT_VISIBILITY, AuditTargetType.DOCUMENT,
+                id, Map.of("processingVersion", version, "published", published, "trigger", trigger));
     }
 
     private KnowledgeDocumentMapper.LockedDocument requireLocked(long id) {

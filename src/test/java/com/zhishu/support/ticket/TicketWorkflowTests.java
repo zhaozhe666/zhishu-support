@@ -674,7 +674,9 @@ class TicketWorkflowTests {
         makeDue(due);
         assertProblem(post(PATH + "/close", due).with(bearer(agent)), 409);
         assertProblem(post(PATH + "/close", due).with(bearer(admin)), 409);
-        assertThat(scheduledTaskHolder.getScheduledTasks()).hasSize(1);
+        assertThat(scheduledTaskHolder.getScheduledTasks())
+                .extracting(Object::toString)
+                .containsOnlyOnce(TicketAutoCloseScheduler.class.getName() + ".closeDueTickets");
 
         autoCloseScheduler.closeDueTickets();
         autoCloseScheduler.closeDueTickets();

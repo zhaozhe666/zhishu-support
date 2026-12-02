@@ -56,7 +56,7 @@ public class KnowledgeDocumentService {
             importer.discard(file.storageKey());
             throw duplicate(registration);
         }
-        // V8 为新登记的上传初始化第 0 版；停用会撤销其发布资格。
+        // V8 为新登记的上传初始化第 0 版；停用会取消旧任务提交处理结果的资格。
         return process(new KnowledgeDocumentTransactions.ProcessingJob(registration.documentId(), 0, false,
                 file.originalName(), file.type(), file.sizeBytes(), file.storageKey(), registration.uploaderId(), false));
     }
@@ -72,6 +72,14 @@ public class KnowledgeDocumentService {
     public DocumentSummary setEnabled(LoginUser admin, long id, boolean enabled) {
         KnowledgeImportService.requireAdmin(admin);
         return transactions.setEnabled(admin.userId(), id, enabled, embeddings.model());
+    }
+
+    public DocumentSummary setVisibility(LoginUser admin, long id, boolean published, Long reviewedVersion) {
+        KnowledgeImportService.requireAdmin(admin);
+        if (published && reviewedVersion == null) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "发布时必须指定审核通过的 processingVersion");
+        }
+        return transactions.setVisibility(admin.userId(), id, published, reviewedVersion);
     }
 
     @Transactional(propagation = Propagation.NEVER)
@@ -183,10 +191,12 @@ public class KnowledgeDocumentService {
 
     public record DocumentSummary(long id, String name, KnowledgeFileType fileType, long fileSize, String status,
                                   long uploaderId, String embeddingModel, String errorMessage,
-                                  OffsetDateTime createdAt, OffsetDateTime updatedAt) {
+                                  OffsetDateTime createdAt, OffsetDateTime updatedAt,
+                                  long processingVersion, Long customerPublishedVersion) {
         static DocumentSummary from(KnowledgeDocumentMapper.Summary row) {
             return new DocumentSummary(row.id(), row.name(), row.fileType(), row.fileSize(), row.status(), row.uploaderId(),
-                    row.embeddingModel(), row.errorMessage(), row.createdAt(), row.updatedAt());
+                    row.embeddingModel(), row.errorMessage(), row.createdAt(), row.updatedAt(),
+                    row.processingVersion(), row.customerPublishedVersion());
         }
     }
 

@@ -30,7 +30,8 @@ public class AuditService {
             Map.entry(AuditAction.CREATE_USER, Set.of("roles", "status")),
             Map.entry(AuditAction.CHANGE_USER_ROLES, Set.of("fromRoles", "toRoles")),
             Map.entry(AuditAction.CHANGE_USER_STATUS, Set.of("fromStatus", "toStatus")),
-            Map.entry(AuditAction.CHANGE_DOCUMENT_STATUS, Set.of("fromStatus", "toStatus"))
+            Map.entry(AuditAction.CHANGE_DOCUMENT_STATUS, Set.of("fromStatus", "toStatus")),
+            Map.entry(AuditAction.CHANGE_DOCUMENT_VISIBILITY, Set.of("processingVersion", "published", "trigger"))
     );
 
     private final AuditLogMapper mapper;
@@ -124,6 +125,8 @@ public class AuditService {
     private static boolean allowedValue(String field, JsonNode value) {
         return switch (field) {
             case "roles", "fromRoles", "toRoles" -> value.isArray() && value.valueStream().allMatch(JsonNode::isTextual);
+            case "processingVersion" -> value.isIntegralNumber() && value.canConvertToLong() && value.asLong() >= 0;
+            case "published" -> value.isBoolean();
             default -> value.isValueNode();
         };
     }

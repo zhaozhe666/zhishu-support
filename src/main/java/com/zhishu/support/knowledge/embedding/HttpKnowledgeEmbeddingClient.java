@@ -1,17 +1,26 @@
 package com.zhishu.support.knowledge.embedding;
 
+import com.zhishu.support.common.http.ModelHttpExchange;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestClient;
+import org.springframework.web.server.ResponseStatusException;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpTimeoutException;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeoutException;
 import java.util.function.Function;
 
 @Component
@@ -19,20 +28,32 @@ class HttpKnowledgeEmbeddingClient implements KnowledgeEmbeddingClient {
 
     private final KnowledgeEmbeddingProperties properties;
     private final Function<Duration, RestClient> restClient;
+    private final HttpClient customerHttp;
+    private final ObjectMapper json;
 
     @Autowired
-    HttpKnowledgeEmbeddingClient(KnowledgeEmbeddingProperties properties) {
-        this(properties, createClients(properties));
+    HttpKnowledgeEmbeddingClient(KnowledgeEmbeddingProperties properties, ObjectMapper json) {
+        this(properties, json, HttpClient.newBuilder().connectTimeout(properties.connectTimeout())
+                .followRedirects(HttpClient.Redirect.NEVER).build());
+    }
+
+    HttpKnowledgeEmbeddingClient(KnowledgeEmbeddingProperties properties, ObjectMapper json, HttpClient http) {
+        this(properties, createClients(http), json, http);
     }
 
     HttpKnowledgeEmbeddingClient(KnowledgeEmbeddingProperties properties, Function<Duration, RestClient> restClient) {
-        this.properties = properties;
-        this.restClient = restClient;
+        this(properties, restClient, new ObjectMapper(), HttpClient.newHttpClient());
     }
 
-    private static Function<Duration, RestClient> createClients(KnowledgeEmbeddingProperties properties) {
-        var client = HttpClient.newBuilder().connectTimeout(properties.connectTimeout())
-                .followRedirects(HttpClient.Redirect.NEVER).build();
+    private HttpKnowledgeEmbeddingClient(KnowledgeEmbeddingProperties properties, Function<Duration, RestClient> restClient,
+                                         ObjectMapper json, HttpClient customerHttp) {
+        this.properties = properties;
+        this.restClient = restClient;
+        this.customerHttp = customerHttp;
+        this.json = json;
+    }
+
+    private static Function<Duration, RestClient> createClients(HttpClient client) {
         var template = RestClient.builder().requestFactory(new JdkClientHttpRequestFactory(client)).build();
         return timeout -> {
             // 共用连接池，但不并发修改同一个工厂的超时设置。
@@ -63,6 +84,42 @@ class HttpKnowledgeEmbeddingClient implements KnowledgeEmbeddingClient {
             // 不传播网关返回体、HTTP 客户端异常、带凭据的请求或原文。
             throw KnowledgeEmbeddings.badResponse();
         }
+    }
+
+    @Override
+    public List<float[]> embedForCustomer(String model, List<String> inputs, Duration timeout) {
+        if (properties.apiKey() == null || properties.apiKey().isBlank()) {
+            throw KnowledgeEmbeddings.unavailable();
+        }
+        try {
+            var request = HttpRequest.newBuilder(properties.endpoint()).timeout(timeout)
+                    .header("Authorization", "Bearer " + properties.apiKey())
+                    .header("Content-Type", "application/json").header("Accept", "application/json")
+                    .POST(HttpRequest.BodyPublishers.ofString(json.writeValueAsString(Map.of(
+                            "model", model, "input", inputs, "dimensions", properties.dimensions())), StandardCharsets.UTF_8))
+                    .build();
+            var response = ModelHttpExchange.await(customerHttp, request, timeout);
+            if (response.statusCode() < 200 || response.statusCode() >= 300) {
+                throw KnowledgeEmbeddings.badResponse();
+            }
+            return decode(json.readTree(response.body()), model, inputs.size(), properties.dimensions());
+        } catch (TimeoutException failure) {
+            throw customerTimedOut();
+        } catch (InterruptedException failure) {
+            Thread.currentThread().interrupt();
+            throw KnowledgeEmbeddings.unavailable();
+        } catch (ExecutionException failure) {
+            if (failure.getCause() instanceof HttpTimeoutException) {
+                throw customerTimedOut();
+            }
+            throw KnowledgeEmbeddings.badResponse();
+        } catch (RuntimeException failure) {
+            throw KnowledgeEmbeddings.badResponse();
+        }
+    }
+
+    private static ResponseStatusException customerTimedOut() {
+        return new ResponseStatusException(HttpStatus.GATEWAY_TIMEOUT, "客户问答 Embedding 调用超时，请稍后重试");
     }
 
     static List<float[]> decode(JsonNode response, String model, int count, int dimensions) {

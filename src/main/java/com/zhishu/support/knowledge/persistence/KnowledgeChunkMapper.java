@@ -44,6 +44,26 @@ public interface KnowledgeChunkMapper {
             """)
     List<HitRow> search(@Param("vector") String vector, @Param("model") String model, @Param("limit") int limit);
 
+    @Select("""
+            SELECT d.id AS document_id, d.processing_version, d.name AS document_name, c.content,
+                   CAST(c.heading_path AS text) AS heading_json, c.page_number,
+                   1.0 - (c.embedding <=> CAST(#{vector} AS vector)) AS score
+            FROM knowledge_chunk c
+            JOIN knowledge_document d ON d.id = c.document_id
+            WHERE d.status = 'READY'
+              AND d.embedding_model = #{model}
+              AND d.customer_published_version IS NOT NULL
+              AND d.customer_published_version = d.processing_version
+            ORDER BY (c.embedding <=> CAST(#{vector} AS vector)), c.id
+            LIMIT #{limit}
+            """)
+    List<CustomerHitRow> searchForCustomer(@Param("vector") String vector, @Param("model") String model,
+                                           @Param("limit") int limit);
+
+    record CustomerHitRow(long documentId, long processingVersion, String documentName, String content,
+                          String headingJson, Integer pageNumber, double score) {
+    }
+
     record NewChunk(int index, String content, String headingJson, Integer pageNumber, String vector) {
     }
 

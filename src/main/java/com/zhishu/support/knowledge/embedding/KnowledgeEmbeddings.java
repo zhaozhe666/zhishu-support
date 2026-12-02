@@ -69,14 +69,20 @@ public class KnowledgeEmbeddings {
         return vectors.getFirst();
     }
 
+    public String customerQueryVector(String question, Duration budget) {
+        Duration timeout = budget.compareTo(properties.readTimeout()) < 0 ? budget : properties.readTimeout();
+        return checkedVectors(client.embedForCustomer(model(), List.of(question), timeout), 1).getFirst();
+    }
+
     private void appendBatch(List<String> batch, Duration timeout, List<String> vectors) {
-        var embedded = client.embed(model(), batch, timeout);
-        if (embedded == null || embedded.size() != batch.size()) {
+        vectors.addAll(checkedVectors(client.embed(model(), batch, timeout), batch.size()));
+    }
+
+    private List<String> checkedVectors(List<float[]> embedded, int expectedSize) {
+        if (embedded == null || embedded.size() != expectedSize) {
             throw badResponse();
         }
-        for (float[] vector : embedded) {
-            vectors.add(toLiteral(vector));
-        }
+        return embedded.stream().map(this::toLiteral).toList();
     }
 
     private String toLiteral(float[] vector) {

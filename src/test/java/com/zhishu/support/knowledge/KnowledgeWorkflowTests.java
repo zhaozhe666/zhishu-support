@@ -2,6 +2,7 @@ package com.zhishu.support.knowledge;
 
 import com.zhishu.support.knowledge.embedding.KnowledgeEmbeddingClient;
 import com.zhishu.support.knowledge.embedding.KnowledgeEmbeddings;
+import com.zhishu.support.knowledge.persistence.KnowledgeChunkMapper;
 import com.zhishu.support.auth.service.JwtService;
 import com.zhishu.support.user.entity.AppUser;
 import org.apache.pdfbox.pdmodel.PDDocument;
@@ -19,6 +20,7 @@ import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.MediaType;
 import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.test.context.DynamicPropertyRegistry;
@@ -26,11 +28,14 @@ import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.ResultActions;
+import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 import org.testcontainers.utility.DockerImageName;
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 import java.io.ByteArrayOutputStream;
@@ -42,9 +47,12 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
+import java.sql.DriverManager;
 import java.time.Duration;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Locale;
+import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
@@ -55,6 +63,8 @@ import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.within;
 import static org.hamcrest.Matchers.is;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
@@ -80,6 +90,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 class KnowledgeWorkflowTests {
 
     private static final String PATH = "/api/knowledge/documents";
+    private static final String VISIBILITY_ACTION = "CHANGE_DOCUMENT_VISIBILITY";
     private static final String MODEL = "Qwen/Qwen3-Embedding-8B";
     private static final String SECRET = UUID.randomUUID() + "-" + UUID.randomUUID();
     private static final String QUESTION = "忘记账户密码怎么重置？";
@@ -104,6 +115,8 @@ class KnowledgeWorkflowTests {
         registry.add("app.knowledge.import.storage-root", () -> files.toString());
     }
 
+    private static final HttpClient HTTP = HttpClient.newHttpClient();
+
     @LocalServerPort
     private int port;
     @Autowired
@@ -114,6 +127,10 @@ class KnowledgeWorkflowTests {
     private JwtService tokens;
     @Autowired
     private KnowledgeRetrievalService retrieval;
+    @Autowired
+    private KnowledgeChunkMapper chunkMapper;
+    @Autowired
+    private PlatformTransactionManager transactionManager;
     @Autowired
     private ObjectMapper json;
     @MockitoBean
@@ -172,6 +189,370 @@ class KnowledgeWorkflowTests {
         assertThat(v7.migrate().migrationsExecuted).isOne();
         assertThat(upgrade.queryForObject("SELECT count(*) FROM knowledge_document WHERE content_sha256 IS NULL", Long.class))
                 .isEqualTo(2);
+    }
+
+    @Test
+    void upgradesV11WithExistingReadyVersionStillInternalAndEnforcesPublicationInvariant() {
+        String schema = "knowledge_publication_upgrade";
+        String url = postgres.getJdbcUrl();
+        var ds = new DriverManagerDataSource(url + (url.contains("?") ? "&" : "?") + "currentSchema=" + schema,
+                postgres.getUsername(), postgres.getPassword());
+        var v11 = Flyway.configure().dataSource(ds).defaultSchema(schema).target("11").load();
+        assertThat(v11.migrate().migrationsExecuted).isEqualTo(11);
+        var upgrade = new JdbcTemplate(ds);
+        long owner = upgrade.queryForObject("INSERT INTO app_user(username, password_hash) VALUES (?,?) RETURNING id",
+                Long.class, "visibility-upgrade-owner", "x".repeat(60));
+        long id = upgrade.queryForObject("""
+                INSERT INTO knowledge_document (name, file_type, storage_key, file_size, status,
+                                                uploader_id, embedding_model, processing_version)
+                VALUES ('legacy.txt', 'TXT', 'legacy.txt', 10, 'READY', ?, ?, 3) RETURNING id
+                """, Long.class, owner, MODEL);
+        var v12 = Flyway.configure().dataSource(ds).defaultSchema(schema).load();
+        assertThat(v12.migrate().migrationsExecuted).isOne();
+        assertThat(v12.info().current().getVersion().getVersion()).isEqualTo("12");
+        var row = upgrade.queryForMap("""
+                SELECT status, processing_version, customer_published_version FROM knowledge_document WHERE id=?
+                """, id);
+        assertThat(row).containsEntry("status", "READY").containsEntry("processing_version", 3L)
+                .containsEntry("customer_published_version", null);
+        assertThatThrownBy(() -> upgrade.update("UPDATE knowledge_document SET customer_published_version=2 WHERE id=?", id))
+                .isInstanceOf(DataIntegrityViolationException.class)
+                .hasMessageContaining("ck_knowledge_document_customer_publication");
+        assertThatThrownBy(() -> upgrade.update("""
+                UPDATE knowledge_document SET status='DISABLED', customer_published_version=3 WHERE id=?
+                """, id)).isInstanceOf(DataIntegrityViolationException.class)
+                .hasMessageContaining("ck_knowledge_document_customer_publication");
+        System.out.println("WEEK7_VISIBILITY_UPGRADE V11->V12 " + row);
+    }
+
+    @Test
+    void customerTopKIsRankedOnlyAmongCurrentPublishedDocumentsOfTheQueryModel() throws Exception {
+        var admin = user("ADMIN");
+        String jwt = bearer(admin);
+        long internalId = uploadReady(jwt, "internal-reset.txt", "内部专用流程：支持团队为账户发放临时重置码。");
+        when(embedding.embed(eq(MODEL), eq(List.of(QUESTION)), any(Duration.class))).thenReturn(List.of(vector(1, 0)));
+        assertThat(retrieval.searchForCustomer(QUESTION, 1)).isEmpty();
+
+        long publicId = seed(admin.getId(), "READY", MODEL, 7, 4, 1);
+        jdbc.update("UPDATE knowledge_document SET name='客户账户指南.pdf', processing_version=3 WHERE id=?", publicId);
+        jdbc.update("""
+                UPDATE knowledge_chunk SET content=?, heading_path=CAST(? AS jsonb) WHERE document_id=?
+                """, RELEVANT, "[\"账户\",\"密码重置\"]", publicId);
+        expectJson(visibility(publicId, jwt, "{\"published\":true,\"processingVersion\":3}"), 200);
+        long otherModelId = seed(admin.getId(), "READY", "different-model", 8, 1, 0);
+        expectJson(visibility(otherModelId, jwt, "{\"published\":true,\"processingVersion\":0}"), 200);
+        assertThat(publicationRow(otherModelId)).containsEntry("customer_published_version", 0L);
+
+        var internalHits = retrieval.search(QUESTION, 1);
+        var customerHits = retrieval.searchForCustomer(QUESTION, 1);
+        assertThat(internalHits).hasSize(1);
+        assertThat(customerHits).hasSize(1);
+        var internal = internalHits.getFirst();
+        var customer = customerHits.getFirst();
+        assertThat(internal.document().id()).isEqualTo(internalId);
+        assertThat(internal.score()).isEqualTo(1.0);
+        assertThat(customer.documentId()).isEqualTo(publicId);
+        assertThat(customer.processingVersion()).isEqualTo(3);
+        assertThat(customer.documentName()).isEqualTo("客户账户指南.pdf");
+        assertThat(customer.content()).isEqualTo(RELEVANT);
+        assertThat(customer.headingPath()).containsExactly("账户", "密码重置");
+        assertThat(customer.pageNumber()).isEqualTo(7);
+        assertThat(customer.score()).isCloseTo(4 / Math.sqrt(17), within(0.000001));
+        verify(embedding, times(3)).embed(eq(MODEL), eq(List.of(QUESTION)), any(Duration.class));
+        System.out.printf(Locale.ROOT,
+                "WEEK7_CUSTOMER_TOPK question=%s K=1 internal=[documentId=%d name=%s score=%.6f] "
+                        + "customer=[documentId=%d version=%d name=%s score=%.6f heading=%s page=%d] excludedOtherModel=%d defaultHits=0%n",
+                QUESTION, internalId, internal.document().name(), internal.score(), publicId, customer.processingVersion(),
+                customer.documentName(), customer.score(), customer.headingPath(), customer.pageNumber(), otherModelId);
+    }
+
+    @Test
+    void customerSqlRejectsStalePublicationAndUnreadyRowsIndependentlyOfTheDatabaseConstraint() {
+        long owner = user("ADMIN").getId();
+        long eligible = seed(owner, "READY", MODEL, 1, 4, 1);
+        jdbc.update("UPDATE knowledge_document SET customer_published_version=0 WHERE id=?", eligible);
+        long higherScore = seed(owner, "READY", MODEL, 2, 1, 0);
+        jdbc.update("UPDATE knowledge_document SET processing_version=4 WHERE id=?", higherScore);
+        String queryVector = vectorText(1, 0);
+        var transaction = new TransactionTemplate(transactionManager);
+        for (String status : List.of("READY", "DISABLED", "PROCESSING")) {
+            // 每种异常行使用独立回滚事务，确保 MyBatis 每次都执行 SQL。
+            transaction.executeWithoutResult(tx -> {
+                tx.setRollbackOnly();
+                jdbc.execute("ALTER TABLE knowledge_document DROP CONSTRAINT ck_knowledge_document_customer_publication");
+                boolean staleVersion = "READY".equals(status);
+                jdbc.update("""
+                        UPDATE knowledge_document SET status=?, customer_published_version=? WHERE id=?
+                        """, status, staleVersion ? 3L : 4L, higherScore);
+                if (staleVersion) {
+                    assertThat(chunkMapper.search(queryVector, MODEL, 1)).extracting(KnowledgeChunkMapper.HitRow::documentId)
+                            .containsExactly(higherScore);
+                }
+                assertThat(chunkMapper.searchForCustomer(queryVector, MODEL, 1))
+                        .as("customer TopK with excluded candidate status=%s", status)
+                        .extracting(KnowledgeChunkMapper.CustomerHitRow::documentId).containsExactly(eligible);
+            });
+        }
+        assertThat(publicationRow(higherScore)).containsEntry("status", "READY")
+                .containsEntry("processing_version", 4L).containsEntry("customer_published_version", null);
+        assertThatThrownBy(() -> jdbc.update("UPDATE knowledge_document SET customer_published_version=3 WHERE id=?", higherScore))
+                .isInstanceOf(DataIntegrityViolationException.class).hasMessageContaining("ck_knowledge_document_customer_publication");
+        System.out.printf("WEEK7_CUSTOMER_SQL_GUARDS internalTop1=%d customerTop1=%d for stale v3/v4 and matching-version DISABLED/PROCESSING; rollback verified%n",
+                higherScore, eligible);
+    }
+
+    @Test
+    void adminPublishesAndWithdrawsWithoutChangingReadyAndAuditsOnlyActualChanges() throws Exception {
+        var admin = user("ADMIN");
+        String jwt = bearer(admin);
+        long id = uploadReady(jwt, "public-guide.txt", "WEEK7_SYNTHETIC_DOCUMENT_BODY");
+        when(embedding.embed(eq(MODEL), eq(List.of(QUESTION)), any(Duration.class))).thenReturn(List.of(vector(1, 0)));
+        var initial = publicationRow(id);
+        assertThat(initial).containsEntry("status", "READY").containsEntry("processing_version", 0L)
+                .containsEntry("customer_published_version", null);
+        var listed = expectJson(HTTP.send(request("GET", PATH, jwt, null), HttpResponse.BodyHandlers.ofString()), 200)
+                .path("items").get(0);
+        assertPublication(listed, id, "READY", 0, null);
+
+        var published = expectJson(visibility(id, jwt, """
+                {"published":true,"processingVersion":0}
+                """), 200);
+        assertPublication(published, id, "READY", 0, 0L);
+        var publishedRow = publicationRow(id);
+        assertThat(publishedRow).containsEntry("customer_published_version", 0L);
+        assertThat(retrieval.searchForCustomer(QUESTION, 1)).extracting(KnowledgeRetrievalService.CustomerHit::documentId)
+                .containsExactly(id);
+        assertPublication(expectJson(visibility(id, jwt, """
+                {"published":true,"processingVersion":0}
+                """), 200), id, "READY", 0, 0L);
+        assertThat(publicationRow(id)).isEqualTo(publishedRow);
+        assertThat(visibilityAudits(id)).hasSize(1);
+
+        var withdrawn = expectJson(visibility(id, jwt, """
+                {"published":false}
+                """), 200);
+        assertPublication(withdrawn, id, "READY", 0, null);
+        var withdrawnRow = publicationRow(id);
+        assertThat(withdrawnRow).containsEntry("customer_published_version", null);
+        assertThat(retrieval.searchForCustomer(QUESTION, 1)).isEmpty();
+        assertThat(retrieval.search(QUESTION, 1)).extracting(hit -> hit.document().id()).containsExactly(id);
+        System.out.println("WEEK7_CUSTOMER_WITHDRAW customer hits: published=1 withdrawn=0; internal after withdrawal=1");
+        expectJson(visibility(id, jwt, """
+                {"published":false}
+                """), 200);
+        assertThat(publicationRow(id)).isEqualTo(withdrawnRow);
+        var audits = visibilityAudits(id);
+        assertThat(audits).hasSize(2);
+        assertVisibilityAudit(audits.get(0), admin.getId(), id, 0, true, "MANUAL");
+        assertVisibilityAudit(audits.get(1), admin.getId(), id, 0, false, "MANUAL");
+        var queried = expectJson(HTTP.send(request("GET", "/api/audit-logs?action=" + VISIBILITY_ACTION
+                + "&targetType=DOCUMENT&targetId=" + id, jwt, null), HttpResponse.BodyHandlers.ofString()), 200);
+        assertThat(queried.path("total").asLong()).isEqualTo(2);
+        assertThat(queried.path("items").get(0).path("detail").path("published").asBoolean()).isFalse();
+        assertThat(queried.path("items").get(1).path("detail").path("processingVersion").asLong()).isZero();
+        System.out.printf("WEEK7_VISIBILITY_MANUAL HTTP 200 publish=%s withdraw=%s repeat=200/200 SQL audits=%s%n",
+                published.path("customerPublishedVersion"), withdrawn.path("customerPublishedVersion"), audits);
+    }
+
+    @Test
+    void visibilityRequiresAdminValidBodyAndExistingReadyDocument() throws Exception {
+        String malformed = "{";
+        long id = Long.MAX_VALUE;
+        var anonymous = visibility(id, null, malformed);
+        expectJson(anonymous, 401);
+        assertThat(anonymous.headers().firstValue("WWW-Authenticate")).contains("Bearer");
+        expectJson(visibility(id, bearer(user("CUSTOMER")), malformed), 403);
+        expectJson(visibility(id, bearer(user("AGENT")), malformed), 403);
+        var admin = user("ADMIN");
+        String jwt = bearer(admin);
+        expectJson(visibility(id, jwt, "{\"published\":true}"), 400);
+        expectJson(visibility(id, jwt, "{\"processingVersion\":0}"), 400);
+        expectJson(visibility(id, jwt, "{\"published\":true,\"processingVersion\":-1}"), 400);
+        expectJson(visibility(0, jwt, "{\"published\":false}"), 400);
+        expectJson(visibility(id, jwt, "{\"published\":false}"), 404);
+        for (String state : List.of("PROCESSING", "FAILED", "DISABLED")) {
+            seed(admin.getId(), state, MODEL, 1, 1, 0);
+            long unready = jdbc.queryForObject("SELECT id FROM knowledge_document WHERE status=?", Long.class, state);
+            var before = publicationRow(unready);
+            var conflict = expectJson(visibility(unready, jwt, "{\"published\":true,\"processingVersion\":0}"), 409);
+            assertThat(conflict.path("documentStatus").asText()).isEqualTo(state);
+            expectJson(visibility(unready, jwt, "{\"published\":false}"), 200);
+            assertThat(publicationRow(unready)).isEqualTo(before);
+            assertThat(visibilityAudits(unready)).isEmpty();
+        }
+        System.out.println("WEEK7_VISIBILITY_DENIAL HTTP anonymous=401 customer=403 agent=403 invalid=400 absent=404 PROCESSING/FAILED/DISABLED=409");
+    }
+
+    @Test
+    void disableAndEnableRequireRepublishingAndAuditRevocation() throws Exception {
+        var admin = user("ADMIN");
+        String jwt = bearer(admin);
+        long id = uploadReady(jwt, "enable-guide.txt", "A synthetic guide for enable testing.");
+        when(embedding.embed(eq(MODEL), eq(List.of(QUESTION)), any(Duration.class))).thenReturn(List.of(vector(1, 0)));
+        expectJson(visibility(id, jwt, "{\"published\":true,\"processingVersion\":0}"), 200);
+        assertThat(retrieval.searchForCustomer(QUESTION, 1)).extracting(KnowledgeRetrievalService.CustomerHit::processingVersion)
+                .containsExactly(0L);
+        var disabled = expectJson(HTTP.send(request("PUT", PATH + "/" + id + "/status", jwt, "{\"enabled\":false}"),
+                HttpResponse.BodyHandlers.ofString()), 200);
+        assertPublication(disabled, id, "DISABLED", 1, null);
+        assertThat(retrieval.searchForCustomer(QUESTION, 1)).isEmpty();
+        var enabled = expectJson(HTTP.send(request("PUT", PATH + "/" + id + "/status", jwt, "{\"enabled\":true}"),
+                HttpResponse.BodyHandlers.ofString()), 200);
+        assertPublication(enabled, id, "READY", 1, null);
+        assertThat(retrieval.searchForCustomer(QUESTION, 1)).isEmpty();
+        assertThat(publicationRow(id)).containsEntry("customer_published_version", null);
+        expectJson(visibility(id, jwt, "{\"published\":true,\"processingVersion\":0}"), 409);
+        assertPublication(expectJson(visibility(id, jwt, "{\"published\":true,\"processingVersion\":1}"), 200),
+                id, "READY", 1, 1L);
+        var audits = visibilityAudits(id);
+        assertThat(audits).hasSize(3);
+        assertVisibilityAudit(audits.get(1), admin.getId(), id, 0, false, "DISABLE");
+        assertThat(retrieval.searchForCustomer(QUESTION, 1)).extracting(KnowledgeRetrievalService.CustomerHit::processingVersion)
+                .containsExactly(1L);
+        System.out.println("WEEK7_CUSTOMER_DISABLE customer hits: published=1 disabled=0 enabled-unpublished=0 republished-v1=1");
+        System.out.printf("WEEK7_VISIBILITY_DISABLE HTTP DISABLED v1/null -> READY v1/null -> stale=409 -> explicit v1/1 audit=%s%n", audits.get(1));
+    }
+
+    @Test
+    void reprocessingPublishedVersionRejectsOldApprovalDuringAndAfterReplacement() throws Exception {
+        var admin = user("ADMIN");
+        String jwt = bearer(admin);
+        String text = "A synthetic guide for reprocess testing.";
+        long id = uploadReady(jwt, "reprocess-guide.txt", text);
+        jdbc.update("UPDATE knowledge_document SET processing_version=3 WHERE id=?", id);
+        String publish3 = "{\"published\":true,\"processingVersion\":3}";
+        assertPublication(expectJson(visibility(id, jwt, publish3), 200), id, "READY", 3, 3L);
+        when(embedding.embed(eq(MODEL), eq(List.of(QUESTION)), any(Duration.class))).thenReturn(List.of(vector(1, 0)));
+        assertThat(retrieval.searchForCustomer(QUESTION, 1)).extracting(KnowledgeRetrievalService.CustomerHit::processingVersion)
+                .containsExactly(3L);
+
+        var embeddingStarted = new CountDownLatch(1);
+        var releaseEmbedding = new CountDownLatch(1);
+        when(embedding.embed(eq(MODEL), eq(List.of(text)), any(Duration.class))).thenAnswer(invocation -> {
+            // 进入 Embedding 时，开始处理事务已提交，但完成事务尚未运行。
+            embeddingStarted.countDown();
+            assertThat(releaseEmbedding.await(20, TimeUnit.SECONDS)).isTrue();
+            return List.of(vector(0, 1));
+        });
+        var reprocessing = HTTP.sendAsync(request("POST", PATH + "/" + id + "/reprocess", jwt, null),
+                HttpResponse.BodyHandlers.ofString());
+        try {
+            assertThat(embeddingStarted.await(10, TimeUnit.SECONDS)).isTrue();
+            assertThat(publicationRow(id)).containsEntry("status", "PROCESSING").containsEntry("processing_version", 4L)
+                    .containsEntry("customer_published_version", null);
+            assertThat(retrieval.searchForCustomer(QUESTION, 1)).isEmpty();
+            var during = expectJson(visibility(id, jwt, publish3), 409);
+            assertThat(during.path("documentStatus").asText()).isEqualTo("PROCESSING");
+            assertVisibilityAudit(visibilityAudits(id).get(1), admin.getId(), id, 3, false, "REPROCESS");
+        } finally {
+            releaseEmbedding.countDown();
+        }
+        expectJson(reprocessing.get(25, TimeUnit.SECONDS), 200);
+        assertThat(publicationRow(id)).containsEntry("status", "READY").containsEntry("processing_version", 4L)
+                .containsEntry("customer_published_version", null);
+        assertThat(retrieval.searchForCustomer(QUESTION, 1)).isEmpty();
+        assertThat(retrieval.search(QUESTION, 1)).extracting(hit -> hit.document().id()).containsExactly(id);
+        var stale = expectJson(visibility(id, jwt, publish3), 409);
+        assertThat(stale.path("processingVersion").asLong()).isEqualTo(4);
+        assertThat(stale.path("detail").asText()).contains("重新审核");
+        assertThat(publicationRow(id)).containsEntry("customer_published_version", null);
+        assertThat(visibilityAudits(id)).hasSize(2);
+        assertPublication(expectJson(visibility(id, jwt, "{\"published\":true,\"processingVersion\":4}"), 200),
+                id, "READY", 4, 4L);
+        expectJson(visibility(id, jwt, publish3), 409);
+        assertThat(publicationRow(id)).containsEntry("customer_published_version", 4L);
+        assertThat(visibilityAudits(id)).hasSize(3);
+        assertThat(retrieval.searchForCustomer(QUESTION, 1)).extracting(KnowledgeRetrievalService.CustomerHit::processingVersion)
+                .containsExactly(4L);
+        System.out.println("WEEK7_CUSTOMER_REPROCESS customer hits: published-v3=1 processing-v4=0 ready-unpublished-v4=0 republished-v4=1");
+        System.out.printf("WEEK7_VISIBILITY_REPROCESS READY v3/3 -> PROCESSING v4/null HTTP 409 -> READY v4/null HTTP 409 %s -> explicit v4/4%n", stale);
+    }
+
+    @Test
+    void publicationWaitsForRowWriterAndChecksTheCommittedVersion() throws Exception {
+        String jwt = bearer(user("ADMIN"));
+        long id = uploadReady(jwt, "lock-guide.txt", "Synthetic row-lock test document.");
+        jdbc.update("UPDATE knowledge_document SET processing_version=3 WHERE id=?", id);
+        try (var writer = DriverManager.getConnection(postgres.getJdbcUrl(), postgres.getUsername(), postgres.getPassword())) {
+            writer.setAutoCommit(false);
+            try {
+                int writerPid;
+                try (var statement = writer.createStatement(); var row = statement.executeQuery("SELECT pg_backend_pid()")) {
+                    assertThat(row.next()).isTrue();
+                    writerPid = row.getInt(1);
+                }
+                // 合成竞争事务：写入新处理版本但先不提交，其他连接仍看到已提交的版本 3。
+                try (var update = writer.prepareStatement("UPDATE knowledge_document SET processing_version=4 WHERE id=?")) {
+                    update.setLong(1, id);
+                    assertThat(update.executeUpdate()).isEqualTo(1);
+                }
+                assertThat(publicationRow(id)).containsEntry("processing_version", 3L);
+                var pending = HTTP.sendAsync(request("PUT", PATH + "/" + id + "/visibility", jwt,
+                        "{\"published\":true,\"processingVersion\":3}"), HttpResponse.BodyHandlers.ofString());
+                long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+                boolean blocked = false;
+                while (!pending.isDone() && System.nanoTime() < deadline) {
+                    blocked = Boolean.TRUE.equals(jdbc.queryForObject("""
+                            SELECT EXISTS (SELECT 1 FROM pg_stat_activity
+                                WHERE ? = ANY(pg_blocking_pids(pid)) AND query LIKE '%FOR UPDATE%')
+                            """, Boolean.class, writerPid));
+                    if (blocked) {
+                        break;
+                    }
+                    Thread.sleep(25);
+                }
+                assertThat(blocked).as("visibility SELECT FOR UPDATE must wait on the competing writer").isTrue();
+                writer.commit();
+                var stale = expectJson(pending.get(10, TimeUnit.SECONDS), 409);
+                assertThat(stale.path("processingVersion").asLong()).isEqualTo(4);
+            } finally {
+                writer.rollback();
+            }
+        }
+        assertThat(publicationRow(id)).containsEntry("processing_version", 4L).containsEntry("customer_published_version", null);
+        assertThat(visibilityAudits(id)).isEmpty();
+        System.out.println("WEEK7_VISIBILITY_LOCK pg_blocking_pids confirmed SELECT FOR UPDATE waited; commit v4 -> HTTP 409; SQL v4/NULL audit=0");
+    }
+
+    @Test
+    void visibilityAndItsAuditBothRollBackWhenDatabaseRejectsCommit() throws Exception {
+        String jwt = bearer(user("ADMIN"));
+        long internal = uploadReady(jwt, "audit-probe-internal.txt", "Synthetic internal test document.");
+        long published = uploadReady(jwt, "audit-probe-visible.txt", "Synthetic visible test document.");
+        String publish = "{\"published\":true,\"processingVersion\":0}";
+        expectJson(visibility(published, jwt, publish), 200);
+        var beforePublish = publicationRow(internal);
+        var beforeWithdrawal = publicationRow(published);
+        jdbc.execute("""
+                CREATE FUNCTION week7_reject_visibility_commit() RETURNS trigger LANGUAGE plpgsql AS $$
+                BEGIN
+                    IF NOT EXISTS (SELECT 1 FROM knowledge_document d WHERE d.id=NEW.target_id
+                            AND (d.customer_published_version IS NOT NULL) = (NEW.detail::jsonb->>'published')::boolean) THEN
+                        RAISE EXCEPTION 'WEEK7_VISIBILITY_INCONSISTENT_AT_COMMIT';
+                    END IF;
+                    RAISE EXCEPTION 'WEEK7_VISIBILITY_FORCED_ROLLBACK';
+                END $$
+                """);
+        jdbc.execute("""
+                CREATE CONSTRAINT TRIGGER week7_reject_visibility_commit AFTER INSERT ON audit_log
+                DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (NEW.action = 'CHANGE_DOCUMENT_VISIBILITY')
+                EXECUTE FUNCTION week7_reject_visibility_commit()
+                """);
+        try {
+            var rejected = expectJson(visibility(internal, jwt, publish), 500);
+            assertThat(rejected.path("detail").asText()).doesNotContain("WEEK7_VISIBILITY");
+            expectJson(visibility(published, jwt, "{\"published\":false}"), 500);
+            assertThat(publicationRow(internal)).isEqualTo(beforePublish);
+            assertThat(publicationRow(published)).isEqualTo(beforeWithdrawal);
+            assertThat(visibilityAudits(internal)).isEmpty();
+            assertThat(visibilityAudits(published)).hasSize(1);
+            System.out.println("WEEK7_VISIBILITY_ROLLBACK HTTP publish=500 withdraw=500; persisted versions=NULL/0; audits=0/1");
+        } finally {
+            jdbc.execute("DROP TRIGGER week7_reject_visibility_commit ON audit_log");
+            jdbc.execute("DROP FUNCTION week7_reject_visibility_commit()");
+        }
+        expectJson(visibility(internal, jwt, publish), 200);
+        expectJson(visibility(published, jwt, "{\"published\":false}"), 200);
     }
 
     @Test
@@ -723,6 +1104,69 @@ class KnowledgeWorkflowTests {
         verifyNoInteractions(embedding);
     }
 
+    private HttpRequest request(String method, String path, String jwt, String body) {
+        var builder = HttpRequest.newBuilder(URI.create("http://localhost:" + port + path)).timeout(Duration.ofSeconds(30));
+        if (jwt != null) {
+            builder.header("Authorization", jwt);
+        }
+        if (body != null) {
+            builder.header("Content-Type", "application/json");
+        }
+        return builder.method(method, body == null ? HttpRequest.BodyPublishers.noBody()
+                : HttpRequest.BodyPublishers.ofString(body)).build();
+    }
+
+    private HttpResponse<String> visibility(long id, String jwt, String body) throws Exception {
+        return HTTP.send(request("PUT", PATH + "/" + id + "/visibility", jwt, body), HttpResponse.BodyHandlers.ofString());
+    }
+
+    private JsonNode expectJson(HttpResponse<String> response, int status) {
+        assertThat(response.statusCode()).as("HTTP response: %s", response.body()).isEqualTo(status);
+        assertThat(response.headers().firstValue("Content-Type")).hasValueSatisfying(value ->
+                assertThat(value).startsWith(status >= 400 ? "application/problem+json" : "application/json"));
+        return json.readTree(response.body());
+    }
+
+    private void assertPublication(JsonNode document, long id, String status, long version, Long publishedVersion) {
+        assertThat(document.path("id").asLong()).isEqualTo(id);
+        assertThat(document.path("status").asText()).isEqualTo(status);
+        assertThat(document.path("processingVersion").isIntegralNumber()).isTrue();
+        assertThat(document.path("processingVersion").asLong()).isEqualTo(version);
+        var published = document.path("customerPublishedVersion");
+        if (publishedVersion == null) {
+            assertThat(published.isNull()).isTrue();
+        } else {
+            assertThat(published.isIntegralNumber()).isTrue();
+            assertThat(published.asLong()).isEqualTo(publishedVersion);
+        }
+    }
+
+    private Map<String, Object> publicationRow(long id) {
+        return jdbc.queryForMap("""
+                SELECT status, processing_version, customer_published_version, updated_at
+                FROM knowledge_document WHERE id=?
+                """, id);
+    }
+
+    private List<Map<String, Object>> visibilityAudits(long id) {
+        return jdbc.queryForList("""
+                SELECT actor_id, target_id, outcome, detail FROM audit_log
+                WHERE action=? AND target_type='DOCUMENT' AND target_id=? ORDER BY id
+                """, VISIBILITY_ACTION, id);
+    }
+
+    private void assertVisibilityAudit(Map<String, Object> row, long actor, long id, long version,
+                                       boolean published, String trigger) {
+        assertThat(row).containsEntry("actor_id", actor).containsEntry("target_id", id).containsEntry("outcome", "SUCCESS");
+        var detail = json.readTree((String) row.get("detail"));
+        assertThat(detail.size()).isEqualTo(3);
+        assertThat(detail.path("processingVersion").isIntegralNumber()).isTrue();
+        assertThat(detail.path("processingVersion").asLong()).isEqualTo(version);
+        assertThat(detail.path("published").isBoolean()).isTrue();
+        assertThat(detail.path("published").asBoolean()).isEqualTo(published);
+        assertThat(detail.path("trigger").asText()).isEqualTo(trigger);
+    }
+
     private long uploadReady(String jwt, String name, String text) throws Exception {
         when(embedding.embed(eq(MODEL), eq(List.of(text)), any(Duration.class))).thenReturn(List.of(vector(1, 0)));
         var response = mvc.perform(multipart(PATH).file(upload(name, text)).header("Authorization", jwt))
@@ -766,7 +1210,7 @@ class KnowledgeWorkflowTests {
                 """, Long.class, name)).isZero();
     }
 
-    private void seed(long user, String status, String model, int page, int x, int y) {
+    private long seed(long user, String status, String model, int page, int x, int y) {
         long id = jdbc.queryForObject("""
                 INSERT INTO knowledge_document (name, file_type, storage_key, file_size, status, uploader_id, embedding_model, error_message)
                 VALUES ('seed.pdf','PDF',?,1,?,?,?,?) RETURNING id
@@ -775,6 +1219,7 @@ class KnowledgeWorkflowTests {
                 INSERT INTO knowledge_chunk(document_id, chunk_index, content, heading_path, page_number, embedding)
                 VALUES (?,0,'seed','[]',?,CAST(? AS vector))
                 """, id, page, vectorText(x, y));
+        return id;
     }
 
     private AppUser user(String role) {

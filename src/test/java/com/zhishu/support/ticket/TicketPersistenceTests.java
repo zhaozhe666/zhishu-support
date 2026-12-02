@@ -98,8 +98,8 @@ class TicketPersistenceTests {
     private TicketHistoryMapper historyMapper;
 
     @Test
-    void emptyDatabaseMigratesThroughV11() {
-        assertAppliedVersions(flyway, "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11");
+    void emptyDatabaseMigratesThroughV12() {
+        assertAppliedVersions(flyway, "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12");
         assertTicketTables(jdbc);
         assertThat(jdbc.queryForObject("""
                 SELECT character_maximum_length FROM information_schema.columns
@@ -120,7 +120,7 @@ class TicketPersistenceTests {
                 INSERT INTO ticket (product, category, title, description, priority, customer_id)
                 VALUES ('旧产品', 'ACCOUNT_LOGIN', '旧工单', '旧描述', 'MEDIUM', ?) RETURNING id
                 """, Long.class, customer);
-        var v11 = Flyway.configure().dataSource(dataSource).defaultSchema(schema).load();
+        var v11 = Flyway.configure().dataSource(dataSource).defaultSchema(schema).target("11").load();
         assertThat(v11.migrate().migrationsExecuted).isOne();
         assertAppliedVersions(v11, "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11");
         assertThat(upgrade.queryForObject("SELECT title FROM ticket WHERE id = ?", String.class, ticket)).isEqualTo("旧工单");

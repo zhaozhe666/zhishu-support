@@ -1,21 +1,31 @@
 package com.zhishu.support.knowledge.embedding;
 
+import com.zhishu.support.common.http.ModelBodyTestStub;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.client.MockRestServiceServer;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.server.ResponseStatusException;
+import tools.jackson.databind.ObjectMapper;
 
 import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.net.http.HttpConnectTimeoutException;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicLong;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.content;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.header;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.method;
@@ -133,6 +143,59 @@ class KnowledgeEmbeddingClientTests {
             return List.of(vector);
         });
         assertThat(embeddings.queryVector("只发送问题")).startsWith("[1.0,");
+    }
+
+    @Test
+    void customerBodyDeadlineCancelsTransportAndReturns504() {
+        var client = mock(HttpClient.class);
+        var pending = new CompletableFuture<HttpResponse<String>>();
+        Duration budget = Duration.ofMillis(50);
+        when(client.<String>sendAsync(any(HttpRequest.class), any())).thenAnswer(call -> {
+            HttpRequest request = call.getArgument(0);
+            assertThat(request.timeout()).contains(budget);
+            assertThat(request.uri()).isEqualTo(URI.create(ENDPOINT));
+            return pending;
+        });
+        var http = new HttpKnowledgeEmbeddingClient(properties("test-only-token"), new ObjectMapper(), client);
+        assertThatThrownBy(() -> http.embedForCustomer(MODEL, List.of("synthetic"), budget))
+                .isInstanceOfSatisfying(ResponseStatusException.class,
+                        error -> assertThat(error.getStatusCode()).isEqualTo(HttpStatus.GATEWAY_TIMEOUT));
+        assertThat(pending.isCancelled()).isTrue();
+        System.out.println("WEEK7_GUARD_EMBED_TRANSPORT 50ms request/body deadline -> 504; HTTP future cancelled (mock)");
+    }
+
+    @Test
+    void customerTransportDistinguishesConnectTimeoutBadPayloadAndMissingCredentials() {
+        var client = mock(HttpClient.class);
+        @SuppressWarnings("unchecked")
+        HttpResponse<String> response = mock(HttpResponse.class);
+        when(response.statusCode()).thenReturn(200);
+        when(response.body()).thenReturn("not a model response");
+        when(client.<String>sendAsync(any(HttpRequest.class), any())).thenReturn(
+                CompletableFuture.failedFuture(new HttpConnectTimeoutException("synthetic")),
+                CompletableFuture.completedFuture(response));
+        var http = new HttpKnowledgeEmbeddingClient(properties("test-only-token"), new ObjectMapper(), client);
+        assertThatThrownBy(() -> http.embedForCustomer(MODEL, List.of("synthetic"), Duration.ofSeconds(2)))
+                .isInstanceOfSatisfying(ResponseStatusException.class,
+                        error -> assertThat(error.getStatusCode()).isEqualTo(HttpStatus.GATEWAY_TIMEOUT));
+        assertThatThrownBy(() -> http.embedForCustomer(MODEL, List.of("synthetic"), Duration.ofSeconds(2)))
+                .isInstanceOfSatisfying(ResponseStatusException.class,
+                        error -> assertThat(error.getStatusCode()).isEqualTo(HttpStatus.BAD_GATEWAY));
+        var unavailable = new HttpKnowledgeEmbeddingClient(properties(""), new ObjectMapper(), client);
+        assertThatThrownBy(() -> unavailable.embedForCustomer(MODEL, List.of("synthetic"), Duration.ofSeconds(2)))
+                .isInstanceOfSatisfying(ResponseStatusException.class,
+                        error -> assertThat(error.getStatusCode()).isEqualTo(HttpStatus.SERVICE_UNAVAILABLE));
+    }
+
+    @Test
+    void customerEmbeddingReturns502ForOversizedBodyWithoutLeakingPayload() {
+        var http = new HttpKnowledgeEmbeddingClient(properties("test-only-token"), new ObjectMapper(), ModelBodyTestStub.oversizedBody());
+        assertThatThrownBy(() -> http.embedForCustomer(MODEL, List.of("synthetic"), Duration.ofSeconds(2)))
+                .isInstanceOfSatisfying(ResponseStatusException.class, error -> {
+                    assertThat(error.getStatusCode()).isEqualTo(HttpStatus.BAD_GATEWAY);
+                    assertThat(error.getReason()).doesNotContain(ModelBodyTestStub.PRIVATE_BODY);
+                });
+        System.out.println("WEEK7_BODY_EMBEDDING customer embedding oversized subscriber body -> 502");
     }
 
     private static KnowledgeEmbeddingProperties properties(String token) {
