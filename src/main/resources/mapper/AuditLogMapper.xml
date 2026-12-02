@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.zhishu.support.audit.AuditLogMapper">
+
+    <sql id="filters">
+        <if test="actorId != null">
+            AND actor_id = #{actorId}
+        </if>
+        <if test="action != null">
+            AND action = #{action}
+        </if>
+        <if test="targetType != null">
+            AND target_type = #{targetType}
+        </if>
+        <if test="targetId != null">
+            AND target_id = #{targetId}
+        </if>
+        <if test="startTime != null">
+            AND created_at &gt;= #{startTime}
+        </if>
+        <if test="endTime != null">
+            AND created_at &lt;= #{endTime}
+        </if>
+    </sql>
+
+    <select id="selectPage" resultType="com.zhishu.support.audit.AuditLog">
+        SELECT id, actor_id, action, target_type, target_id, outcome, detail, created_at
+        FROM audit_log
+        WHERE 1=1
+        <include refid="filters"/>
+        ORDER BY created_at DESC, id DESC
+        LIMIT #{limit} OFFSET #{offset}
+    </select>
+
+    <select id="countByFilters" resultType="long">
+        SELECT COUNT(*)
+        FROM audit_log
+        WHERE 1=1
+        <include refid="filters"/>
+    </select>
+
+</mapper>

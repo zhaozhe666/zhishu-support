@@ -1,5 +1,7 @@
 package com.zhishu.support.auth.service;
 
+import com.zhishu.support.audit.AuditService;
+import com.zhishu.support.audit.AuditService.LoginFailure;
 import com.zhishu.support.auth.dto.LoginResponse;
 import com.zhishu.support.user.entity.AppUser;
 import com.zhishu.support.user.entity.Role;
@@ -21,30 +23,40 @@ public class AuthService {
     private final UserRoleMapper userRoleMapper;
     private final PasswordEncoder passwordEncoder;
     private final JwtService jwtService;
+    private final AuditService auditService;
 
     public AuthService(AppUserMapper appUserMapper,
                        UserRoleMapper userRoleMapper,
                        PasswordEncoder passwordEncoder,
-                       JwtService jwtService) {
+                       JwtService jwtService,
+                       AuditService auditService) {
         this.appUserMapper = appUserMapper;
         this.userRoleMapper = userRoleMapper;
         this.passwordEncoder = passwordEncoder;
         this.jwtService = jwtService;
+        this.auditService = auditService;
     }
 
     public LoginResponse login(String username, String password) {
         AppUser user = appUserMapper.findByUsername(username);
         // 用户不存在与密码错误返回同一提示，避免暴露账号是否存在
         if (user == null || !passwordEncoder.matches(password, user.getPasswordHash())) {
+            // 登录失败审计：actorId 为 null（未知账号）
+            auditService.logLoginFailure(user == null ? null : user.getId(), LoginFailure.INVALID_CREDENTIALS);
             throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "用户名或密码错误");
         }
         if (!STATUS_ENABLED.equals(user.getStatus())) {
+            // 账号禁用审计
+            auditService.logLoginFailure(user.getId(), LoginFailure.ACCOUNT_DISABLED);
             throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "账号已被禁用");
         }
 
         List<String> roleCodes = userRoleMapper.selectRolesByUserId(user.getId()).stream()
                 .map(Role::getCode)
                 .toList();
-        return new LoginResponse("Bearer", jwtService.issueToken(user, roleCodes), jwtService.expiresInSeconds());
+
+        var response = new LoginResponse("Bearer", jwtService.issueToken(user, roleCodes), jwtService.expiresInSeconds());
+        auditService.logLoginSuccess(user.getId());
+        return response;
     }
 }

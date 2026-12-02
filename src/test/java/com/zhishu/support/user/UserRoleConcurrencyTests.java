@@ -1,5 +1,6 @@
 package com.zhishu.support.user;
 
+import com.zhishu.support.auth.security.LoginUser;
 import com.zhishu.support.user.dto.UpdateUserRolesRequest;
 import com.zhishu.support.user.dto.UserResponse;
 import com.zhishu.support.user.entity.AppUser;
@@ -7,6 +8,7 @@ import com.zhishu.support.user.mapper.AppUserMapper;
 import com.zhishu.support.user.mapper.RoleMapper;
 import com.zhishu.support.user.mapper.UserRoleMapper;
 import com.zhishu.support.user.service.UserService;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -19,6 +21,8 @@ import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 import org.testcontainers.utility.DockerImageName;
 
+import tools.jackson.databind.ObjectMapper;
+
 import javax.sql.DataSource;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
@@ -26,6 +30,7 @@ import java.sql.ResultSet;
 import java.sql.Statement;
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -88,6 +93,17 @@ class UserRoleConcurrencyTests {
     @Autowired
     private DataSource dataSource;
 
+    @Autowired
+    private ObjectMapper json;
+
+    private LoginUser operator;
+
+    @BeforeEach
+    void createOperator() {
+        var admin = insertUser("audit_admin", "ADMIN");
+        operator = new LoginUser(admin.getId(), admin.getUsername(), List.of("ADMIN"));
+    }
+
     @Test
     void concurrentReplacementOfExistingRolesEndsWithExactlyOneSet() throws Exception {
         AppUser user = insertUser("concurrency_existing", "CUSTOMER");
@@ -101,6 +117,7 @@ class UserRoleConcurrencyTests {
         assertThat(roleCodesOf(user.getId()))
                 .as("并发整体替换后只能是后一组，不能合并成 [ADMIN, AGENT]")
                 .containsExactly("ADMIN");
+        assertAuditChain(user.getId(), List.of("CUSTOMER"));
     }
 
     @Test
@@ -114,6 +131,7 @@ class UserRoleConcurrencyTests {
         assertThat(roleCodesOf(user.getId()))
                 .as("用户原本没有角色时，后一组角色也必须完整替换前一组")
                 .containsExactly("ADMIN");
+        assertAuditChain(user.getId(), List.of());
     }
 
     @Test
@@ -121,7 +139,7 @@ class UserRoleConcurrencyTests {
         AppUser user = insertUser("concurrency_rollback", "CUSTOMER");
         installRejectingTrigger();
         try {
-            assertThatThrownBy(() -> userService.setUserRoles(user.getId(), new UpdateUserRolesRequest(List.of("AGENT"))))
+            assertThatThrownBy(() -> userService.setUserRoles(operator, user.getId(), new UpdateUserRolesRequest(List.of("AGENT"))))
                     .isInstanceOf(DataAccessException.class);
             // 插入新角色失败，删除旧角色必须一起回滚，旧角色不能丢失
             assertThat(roleCodesOf(user.getId())).containsExactly("CUSTOMER");
@@ -137,7 +155,7 @@ class UserRoleConcurrencyTests {
     }
 
     /**
-     * 另一个事务持有 app_user 行锁时，替换请求必须被挡在入口的 SELECT ... FOR UPDATE，
+     * 另一个事务持有 app_user 行锁时，替换请求必须被挡在入口的 SELECT ... FOR NO KEY UPDATE，
      * 而不是被挡在后面的 user_role 写入（插入角色关联的外键检查同样会申请用户行的锁）。
      * 直接读取被阻塞会话当前执行的语句来证明阻塞位置。
      */
@@ -152,13 +170,13 @@ class UserRoleConcurrencyTests {
                 lockUserRow(lockHolder, user.getId());
 
                 Future<UserResponse> waiting = executor.submit(() -> userService.setUserRoles(
-                        user.getId(), new UpdateUserRolesRequest(List.of("AGENT"))));
+                        operator, user.getId(), new UpdateUserRolesRequest(List.of("AGENT"))));
 
                 String blockedStatement = awaitStatementBlockedBy(lockHolderPid);
                 assertThat(blockedStatement.toLowerCase())
                         .as("请求必须阻塞在入口的用户行锁查询上，而不是后面的角色写入")
                         .contains("from app_user")
-                        .contains("for update")
+                        .contains("for no key update")
                         .doesNotContain("insert into user_role")
                         .doesNotContain("delete from user_role");
 
@@ -192,12 +210,12 @@ class UserRoleConcurrencyTests {
         installGate();
         try {
             Future<UserResponse> agentCall = executor.submit(() -> userService.setUserRoles(
-                    userId, new UpdateUserRolesRequest(List.of("AGENT"))));
+                    operator, userId, new UpdateUserRolesRequest(List.of("AGENT"))));
             awaitCondition("第一个替换事务进入角色插入（删除已完成、尚未提交）",
                     () -> countActiveBackends("query LIKE 'INSERT INTO user_role%'") > 0);
 
             Future<UserResponse> adminCall = executor.submit(() -> userService.setUserRoles(
-                    userId, new UpdateUserRolesRequest(List.of("ADMIN"))));
+                    operator, userId, new UpdateUserRolesRequest(List.of("ADMIN"))));
             awaitCondition("第二个替换调用被行锁挡住或已经结束",
                     () -> adminCall.isDone() || countActiveBackends("cardinality(pg_blocking_pids(pid)) > 0") > 0);
 
@@ -320,7 +338,7 @@ class UserRoleConcurrencyTests {
     private UserResponse replaceWithTimeout(Long userId, List<String> roles) throws Exception {
         ExecutorService executor = Executors.newSingleThreadExecutor();
         try {
-            return executor.submit(() -> userService.setUserRoles(userId, new UpdateUserRolesRequest(roles)))
+            return executor.submit(() -> userService.setUserRoles(operator, userId, new UpdateUserRolesRequest(roles)))
                     .get(WAIT_TIMEOUT_SECONDS, TimeUnit.SECONDS);
         } finally {
             executor.shutdownNow();
@@ -365,6 +383,16 @@ class UserRoleConcurrencyTests {
     private void dropRejectingTrigger() {
         jdbcTemplate.execute("DROP TRIGGER IF EXISTS test_reject_role_insert ON user_role");
         jdbcTemplate.execute("DROP FUNCTION IF EXISTS test_reject_role_insert()");
+    }
+
+    private void assertAuditChain(long userId, List<String> initialRoles) {
+        var details = jdbcTemplate.queryForList("""
+                SELECT detail FROM audit_log WHERE actor_id = ? AND action = 'CHANGE_USER_ROLES'
+                  AND target_type = 'USER' AND target_id = ? AND outcome = 'SUCCESS' ORDER BY id
+                """, String.class, operator.userId(), userId).stream().map(json::readTree).toList();
+        assertThat(details).containsExactly(
+                json.valueToTree(Map.of("fromRoles", initialRoles, "toRoles", List.of("AGENT"))),
+                json.valueToTree(Map.of("fromRoles", List.of("AGENT"), "toRoles", List.of("ADMIN"))));
     }
 
     private List<String> roleCodesOf(Long userId) {

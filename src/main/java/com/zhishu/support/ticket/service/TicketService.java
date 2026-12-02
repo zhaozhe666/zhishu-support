@@ -1,5 +1,8 @@
 package com.zhishu.support.ticket.service;
 
+import com.zhishu.support.audit.AuditAction;
+import com.zhishu.support.audit.AuditService;
+import com.zhishu.support.audit.AuditTargetType;
 import com.zhishu.support.auth.security.LoginUser;
 import com.zhishu.support.ticket.dto.CreateTicketRequest;
 import com.zhishu.support.ticket.dto.TicketDetailResponse;
@@ -33,7 +36,9 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
 
 import java.time.OffsetDateTime;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 
 @Service
@@ -47,16 +52,19 @@ public class TicketService {
     private final AppUserMapper appUserMapper;
     private final UserRoleMapper userRoleMapper;
     private final TicketAiSuggestionFeedbackService suggestionFeedback;
+    private final AuditService auditService;
 
     public TicketService(TicketMapper ticketMapper, TicketHistoryMapper historyMapper,
                          TicketMessageMapper messageMapper, AppUserMapper appUserMapper,
-                         UserRoleMapper userRoleMapper, TicketAiSuggestionFeedbackService suggestionFeedback) {
+                         UserRoleMapper userRoleMapper, TicketAiSuggestionFeedbackService suggestionFeedback,
+                         AuditService auditService) {
         this.ticketMapper = ticketMapper;
         this.historyMapper = historyMapper;
         this.messageMapper = messageMapper;
         this.appUserMapper = appUserMapper;
         this.userRoleMapper = userRoleMapper;
         this.suggestionFeedback = suggestionFeedback;
+        this.auditService = auditService;
     }
 
     @Transactional
@@ -79,8 +87,11 @@ public class TicketService {
         ticket.setPriority(TicketPriority.valueOf(request.priority()));
         ticket.setCustomerId(user.userId());
         ticketMapper.insert(ticket);
-        // 回读数据库默认生成的工单号、状态、时间等字段。
-        return toDetail(ticketMapper.selectById(ticket.getId()));
+        // 审计以数据库实际生成的工单号和初始状态为准。
+        Ticket saved = ticketMapper.selectById(ticket.getId());
+        auditService.logSuccessInTransaction(user.userId(), AuditAction.CREATE_TICKET, AuditTargetType.TICKET,
+                saved.getId(), Map.of("ticketNo", saved.getTicketNo(), "status", saved.getStatus().name()));
+        return toDetail(saved);
     }
 
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
@@ -113,7 +124,24 @@ public class TicketService {
                 || userRoleMapper.selectRolesByUserId(assigneeId).stream().noneMatch(role -> "AGENT".equals(role.getCode()))) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "负责人必须是存在、启用且具有 AGENT 角色的用户");
         }
-        return toDetail(applyTransition(ticket, nextStatus, assigneeId, admin.userId()));
+
+        Ticket updated = applyTransition(ticket, nextStatus, assigneeId, admin.userId());
+
+        // 工单分配审计 - 在同一事务中记录
+        auditService.logSuccessInTransaction(
+                admin.userId(),
+                AuditAction.ASSIGN_TICKET,
+                AuditTargetType.TICKET,
+                id,
+                Map.of(
+                        "ticketNo", ticket.getTicketNo(),
+                        "assigneeId", assigneeId,
+                        "fromStatus", ticket.getStatus().name(),
+                        "toStatus", nextStatus.name()
+                )
+        );
+
+        return toDetail(updated);
     }
 
     @Transactional(isolation = Isolation.READ_COMMITTED)
@@ -150,8 +178,28 @@ public class TicketService {
         if (suggestionId != null) {
             suggestionFeedback.bindToReply(user, id, suggestionId, content);
         }
-        return toMessageResponse(appendMessage(updated, user.userId(),
-                reply ? TicketSenderType.AGENT : TicketSenderType.CUSTOMER, content, suggestionId), reply);
+        TicketMessage message = appendMessage(updated, user.userId(),
+                reply ? TicketSenderType.AGENT : TicketSenderType.CUSTOMER, content, suggestionId);
+
+        // 客服回复审计 - 在同一事务中记录
+        if (reply) {
+            Map<String, Object> detail = new HashMap<>();
+            detail.put("ticketNo", ticket.getTicketNo());
+            detail.put("messageId", message.getId());
+            if (suggestionId != null) {
+                detail.put("suggestionId", suggestionId);
+            }
+            auditService.logSuccessInTransaction(
+                    user.userId(),
+                    AuditAction.REPLY_TICKET,
+                    AuditTargetType.TICKET,
+                    id,
+                    detail
+            );
+        } else {
+            auditCustomerMessage(message, CustomerMessageTrigger.SUPPLEMENT);
+        }
+        return toMessageResponse(message, reply);
     }
 
     @Transactional(isolation = Isolation.READ_COMMITTED)
@@ -162,7 +210,8 @@ public class TicketService {
     @Transactional(isolation = Isolation.READ_COMMITTED)
     public TicketDetailResponse reopen(LoginUser user, long id, String content) {
         Ticket updated = applyCreatorAction(user, id, Action.REOPEN);
-        appendMessage(updated, user.userId(), TicketSenderType.CUSTOMER, content, null);
+        TicketMessage message = appendMessage(updated, user.userId(), TicketSenderType.CUSTOMER, content, null);
+        auditCustomerMessage(message, CustomerMessageTrigger.REOPEN);
         return toDetail(updated);
     }
 
@@ -253,8 +302,26 @@ public class TicketService {
             appendHistory(ticket.getId(), operatorId, TicketChangeType.ASSIGNEE,
                     Objects.toString(ticket.getAssigneeId(), null), Objects.toString(assigneeId, null), changedAt, null);
         }
-        appendHistory(ticket.getId(), operatorId, TicketChangeType.STATUS,
-                ticket.getStatus().name(), nextStatus.name(), changedAt, remark);
+        if (!ticket.getStatus().equals(nextStatus)) {
+            appendHistory(ticket.getId(), operatorId, TicketChangeType.STATUS,
+                    ticket.getStatus().name(), nextStatus.name(), changedAt, remark);
+
+            // 工单状态变更审计 - 在同一事务中记录
+            Map<String, Object> detail = new HashMap<>();
+            detail.put("ticketNo", ticket.getTicketNo());
+            detail.put("fromStatus", ticket.getStatus().name());
+            detail.put("toStatus", nextStatus.name());
+            if (operatorId == null) {
+                detail.put("trigger", "AUTO_CLOSE");
+            }
+            auditService.logSuccessInTransaction(
+                    operatorId,
+                    AuditAction.CHANGE_TICKET_STATUS,
+                    AuditTargetType.TICKET,
+                    ticket.getId(),
+                    detail
+            );
+        }
         return updated;
     }
 
@@ -270,6 +337,13 @@ public class TicketService {
         entry.setCreatedAt(changedAt);
         entry.setRemark(remark);
         historyMapper.insert(entry);
+    }
+
+    private enum CustomerMessageTrigger { SUPPLEMENT, REOPEN }
+
+    private void auditCustomerMessage(TicketMessage message, CustomerMessageTrigger trigger) {
+        auditService.logSuccessInTransaction(message.getSenderId(), AuditAction.ADD_CUSTOMER_MESSAGE,
+                AuditTargetType.TICKET, message.getTicketId(), Map.of("messageId", message.getId(), "trigger", trigger.name()));
     }
 
     private TicketMessage appendMessage(Ticket updated, long senderId, TicketSenderType senderType, String content,

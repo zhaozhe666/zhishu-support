@@ -1,5 +1,8 @@
 package com.zhishu.support.ticket.suggestion;
 
+import com.zhishu.support.audit.AuditAction;
+import com.zhishu.support.audit.AuditService;
+import com.zhishu.support.audit.AuditTargetType;
 import com.zhishu.support.auth.security.LoginUser;
 import com.zhishu.support.user.mapper.AppUserMapper;
 import com.zhishu.support.user.mapper.UserRoleMapper;
@@ -12,6 +15,7 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
 
 import java.time.OffsetDateTime;
+import java.util.Map;
 
 @Service
 public class TicketAiSuggestionFeedbackService {
@@ -26,11 +30,13 @@ public class TicketAiSuggestionFeedbackService {
     private final JdbcTemplate jdbc;
     private final AppUserMapper users;
     private final UserRoleMapper roles;
+    private final AuditService auditService;
 
-    public TicketAiSuggestionFeedbackService(JdbcTemplate jdbc, AppUserMapper users, UserRoleMapper roles) {
+    public TicketAiSuggestionFeedbackService(JdbcTemplate jdbc, AppUserMapper users, UserRoleMapper roles, AuditService auditService) {
         this.jdbc = jdbc;
         this.users = users;
         this.roles = roles;
+        this.auditService = auditService;
     }
 
     @Transactional(isolation = Isolation.READ_COMMITTED)
@@ -94,11 +100,27 @@ public class TicketAiSuggestionFeedbackService {
             throw conflict(existing.feedback() == Feedback.DISCARDED
                     ? "该 AI 建议已放弃" : "已有反馈与本次操作不一致");
         }
-        return jdbc.queryForObject("""
+        FeedbackResponse result = jdbc.queryForObject("""
                 UPDATE ai_suggestion SET feedback = ?, feedback_at = statement_timestamp(), feedback_by = ?
                 WHERE id = ? RETURNING feedback_at
                 """, (rs, row) -> new FeedbackResponse(existing.suggestionId(), existing.ticketId(), requested,
                 rs.getObject(1, OffsetDateTime.class), actor), requested.name(), actor, existing.suggestionId());
+
+        // AI 建议反馈审计 - 在同一事务中记录
+        String ticketNo = jdbc.queryForObject("SELECT ticket_no FROM ticket WHERE id = ?", String.class, existing.ticketId());
+        auditService.logSuccessInTransaction(
+                actor,
+                AuditAction.FEEDBACK_AI_SUGGESTION,
+                AuditTargetType.TICKET,
+                existing.ticketId(),
+                Map.of(
+                        "ticketNo", ticketNo,
+                        "suggestionId", existing.suggestionId(),
+                        "feedback", requested.name()
+                )
+        );
+
+        return result;
     }
 
     private static void requireAgent(LoginUser user) {

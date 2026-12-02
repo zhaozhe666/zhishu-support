@@ -42,7 +42,7 @@ public interface KnowledgeDocumentMapper {
     Summary summary(long id);
 
     @Select("""
-            SELECT id, name, file_type, file_size, status, storage_key, embedding_model, processing_version
+            SELECT id, name, file_type, file_size, status, storage_key, embedding_model, processing_version, uploader_id
             FROM knowledge_document WHERE id = #{id} FOR UPDATE
             """)
     LockedDocument lock(long id);
@@ -91,6 +91,6 @@ public interface KnowledgeDocumentMapper {
     }
 
     record LockedDocument(long id, String name, KnowledgeFileType fileType, long fileSize, String status, String storageKey,
-                          String embeddingModel, long processingVersion) {
+                          String embeddingModel, long processingVersion, long uploaderId) {
     }
 }

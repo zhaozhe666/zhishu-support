@@ -58,7 +58,7 @@ public class KnowledgeDocumentService {
         }
         // V8 为新登记的上传初始化第 0 版；停用会撤销其发布资格。
         return process(new KnowledgeDocumentTransactions.ProcessingJob(registration.documentId(), 0, false,
-                file.originalName(), file.type(), file.sizeBytes(), file.storageKey()));
+                file.originalName(), file.type(), file.sizeBytes(), file.storageKey(), registration.uploaderId(), false));
     }
 
     public DocumentPage list(LoginUser admin, int page, int size) {
@@ -71,13 +71,13 @@ public class KnowledgeDocumentService {
 
     public DocumentSummary setEnabled(LoginUser admin, long id, boolean enabled) {
         KnowledgeImportService.requireAdmin(admin);
-        return transactions.setEnabled(id, enabled, embeddings.model());
+        return transactions.setEnabled(admin.userId(), id, enabled, embeddings.model());
     }
 
     @Transactional(propagation = Propagation.NEVER)
     public UploadedDocument reprocess(LoginUser admin, long id) {
         KnowledgeImportService.requireAdmin(admin);
-        return process(transactions.beginReprocess(id));
+        return process(transactions.beginReprocess(admin.userId(), id));
     }
 
     private UploadedDocument process(KnowledgeDocumentTransactions.ProcessingJob job) {

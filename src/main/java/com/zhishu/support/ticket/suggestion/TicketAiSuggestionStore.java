@@ -1,5 +1,8 @@
 package com.zhishu.support.ticket.suggestion;
 
+import com.zhishu.support.audit.AuditAction;
+import com.zhishu.support.audit.AuditService;
+import com.zhishu.support.audit.AuditTargetType;
 import com.zhishu.support.auth.security.LoginUser;
 import com.zhishu.support.ticket.enums.TicketStatus;
 import com.zhishu.support.ticket.service.TicketStateMachine;
@@ -18,6 +21,7 @@ import java.time.OffsetDateTime;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 @Repository
 class TicketAiSuggestionStore {
@@ -34,10 +38,12 @@ class TicketAiSuggestionStore {
 
     private final JdbcTemplate jdbc;
     private final ObjectMapper json;
+    private final AuditService auditService;
 
-    TicketAiSuggestionStore(JdbcTemplate jdbc, ObjectMapper json) {
+    TicketAiSuggestionStore(JdbcTemplate jdbc, ObjectMapper json, AuditService auditService) {
         this.jdbc = jdbc;
         this.json = json;
+        this.auditService = auditService;
     }
 
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
@@ -80,6 +86,24 @@ class TicketAiSuggestionStore {
                     c.documentName(), c.chunkId(), c.chunkIndex(), json.writeValueAsString(c.headingPath()),
                     c.pageNumber(), c.excerpt(), c.score()}).toList());
         }
+
+        // 保留 NO_MATCH 业务历史，只审计实际生成的草稿。
+        if (suggestion.result() == TicketAiSuggestion.Result.GENERATED) {
+            String ticketNo = jdbc.queryForObject("SELECT ticket_no FROM ticket WHERE id = ?", String.class, ticketId);
+            auditService.logSuccessInTransaction(
+                    user.userId(),
+                    AuditAction.GENERATE_AI_SUGGESTION,
+                    AuditTargetType.TICKET,
+                    ticketId,
+                    Map.of(
+                            "ticketNo", ticketNo,
+                            "suggestionId", saved.id(),
+                            "result", suggestion.result().name(),
+                            "citationCount", suggestion.citations().size()
+                    )
+            );
+        }
+
         return saved;
     }
 

@@ -142,6 +142,7 @@ class TicketAiSuggestionTests {
         mvc.perform(post(path()).header("Authorization", owner.bearer())).andExpect(status().isCreated())
                 .andExpect(jsonPath("$.result").value("NO_MATCH")).andExpect(jsonPath("$.citations").isEmpty());
         verifyNoInteractions(chat);
+        assertThat(auditDetails("GENERATE_AI_SUGGESTION")).isEmpty();
         mvc.perform(get(path()).header("Authorization", owner.bearer())).andExpect(status().isOk())
                 .andExpect(jsonPath("$.items[0].result").value("NO_MATCH"));
         assertTicketUnchanged();
@@ -261,12 +262,21 @@ class TicketAiSuggestionTests {
     void manualAdoptionDoesNotSendAndReplyCanTraceBackToOriginalCitation() throws Exception {
         JsonNode original = generateDraft();
         long suggestion = original.path("id").asLong();
+        String ticketNo = ticketNumber();
+        assertAudit("GENERATE_AI_SUGGESTION", Map.of("ticketNo", ticketNo, "suggestionId", suggestion,
+                "result", "GENERATED", "citationCount", 2));
         var first = feedback(suggestion, "ADOPTED", owner, 200);
         assertThat(first.path("feedback").asString()).isEqualTo("ADOPTED");
         assertThat(feedback(suggestion, "ADOPTED", owner, 200)).isEqualTo(first);
         feedback(suggestion, "DISCARDED", owner, 409);
         assertTicketUnchanged();
-        send(DRAFT, suggestion, owner, 201);
+        var reply = send(DRAFT, suggestion, owner, 201).andReturn().getResponse();
+        long messageId = json.readTree(reply.getContentAsByteArray()).path("id").asLong();
+        assertAudit("REPLY_TICKET", Map.of("ticketNo", ticketNo, "messageId", messageId, "suggestionId", suggestion));
+        assertAudit("FEEDBACK_AI_SUGGESTION", Map.of("ticketNo", ticketNo, "suggestionId", suggestion, "feedback", "ADOPTED"));
+        assertThat(jdbc.queryForList("SELECT row_to_json(audit_log)::text FROM audit_log", String.class))
+                .allSatisfy(row -> assertThat(row).doesNotContain(DRAFT, PASSWORD_EXCERPT, SECOND_EXCERPT,
+                        "记不起登录口令", "无法进入账号", "收到注册邮箱了", "内部回复不应发往模型"));
         assertThat(jdbc.queryForObject("SELECT status FROM ticket WHERE id=?", String.class, ticketId))
                 .isEqualTo("WAITING_CUSTOMER");
         assertThat(jdbc.queryForObject("SELECT count(*) FROM ticket_message WHERE suggestion_id=?", Long.class, suggestion)).isOne();
@@ -298,6 +308,9 @@ class TicketAiSuggestionTests {
                 .andExpect(jsonPath("$.items[0].content").value(DRAFT))
                 .andExpect(jsonPath("$.items[0].feedback").value("MODIFIED"));
         feedback(suggestion, "ADOPTED", owner, 409);
+        assertAudit("FEEDBACK_AI_SUGGESTION", Map.of("ticketNo", ticketNumber(), "suggestionId", suggestion,
+                "feedback", "MODIFIED"));
+        assertThat(auditDetails("REPLY_TICKET")).hasSize(1);
     }
 
     @Test
@@ -308,6 +321,9 @@ class TicketAiSuggestionTests {
         send(DRAFT, suggestion, owner, 409);
         assertTicketUnchanged();
         assertThat(jdbc.queryForObject("SELECT feedback FROM ai_suggestion WHERE id=?", String.class, suggestion)).isEqualTo("DISCARDED");
+        assertAudit("FEEDBACK_AI_SUGGESTION", Map.of("ticketNo", ticketNumber(), "suggestionId", suggestion,
+                "feedback", "DISCARDED"));
+        assertThat(auditDetails("REPLY_TICKET")).isEmpty();
         send("客服独立回复", null, owner, 201).andExpect(jsonPath("$.suggestionId").doesNotHaveJsonPath());
     }
 
@@ -476,9 +492,25 @@ class TicketAiSuggestionTests {
         return new Actor(id, "Bearer " + jwt.issueToken(user, List.of()));
     }
 
+    private String ticketNumber() {
+        return jdbc.queryForObject("SELECT ticket_no FROM ticket WHERE id = ?", String.class, ticketId);
+    }
+
+    private List<JsonNode> auditDetails(String action) {
+        return jdbc.queryForList("""
+                SELECT detail FROM audit_log WHERE actor_id = ? AND action = ?
+                    AND target_type = 'TICKET' AND target_id = ? AND outcome = 'SUCCESS'
+                """, String.class, owner.id(), action, ticketId).stream().map(json::readTree).toList();
+    }
+
+    private void assertAudit(String action, Map<String, Object> expected) {
+        assertThat(auditDetails(action)).containsExactly(json.readTree(json.writeValueAsString(expected)));
+    }
+
     private String path() { return "/api/tickets/" + ticketId + "/ai-suggestions"; }
     private void assertNoSuggestion() {
         assertThat(jdbc.queryForObject("SELECT count(*) FROM ai_suggestion WHERE ticket_id=?", Long.class, ticketId)).isZero();
+        assertThat(auditDetails("GENERATE_AI_SUGGESTION")).isEmpty();
     }
     private void assertTicketUnchanged() {
         assertThat(jdbc.queryForObject("SELECT status FROM ticket WHERE id=?", String.class, ticketId)).isEqualTo("IN_PROGRESS");

@@ -98,13 +98,33 @@ class TicketPersistenceTests {
     private TicketHistoryMapper historyMapper;
 
     @Test
-    void emptyDatabaseMigratesThroughV10() {
-        assertAppliedVersions(flyway, "1", "2", "3", "4", "5", "6", "7", "8", "9", "10");
+    void emptyDatabaseMigratesThroughV11() {
+        assertAppliedVersions(flyway, "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11");
         assertTicketTables(jdbc);
         assertThat(jdbc.queryForObject("""
                 SELECT character_maximum_length FROM information_schema.columns
                 WHERE table_schema = current_schema() AND table_name = 'ticket' AND column_name = 'category_custom_name'
                 """, Integer.class)).isEqualTo(100);
+    }
+
+    @Test
+    void v11OnlyAddsAuditTableToExistingV10Schema() {
+        String schema = "audit_upgrade_v11";
+        var dataSource = schemaDataSource(schema);
+        var v10 = Flyway.configure().dataSource(dataSource).defaultSchema(schema).target("10").load();
+        assertThat(v10.migrate().migrationsExecuted).isEqualTo(10);
+        assertAppliedVersions(v10, "1", "2", "3", "4", "5", "6", "7", "8", "9", "10");
+        var upgrade = new JdbcTemplate(dataSource);
+        long customer = insertLegacyUser(upgrade);
+        long ticket = upgrade.queryForObject("""
+                INSERT INTO ticket (product, category, title, description, priority, customer_id)
+                VALUES ('旧产品', 'ACCOUNT_LOGIN', '旧工单', '旧描述', 'MEDIUM', ?) RETURNING id
+                """, Long.class, customer);
+        var v11 = Flyway.configure().dataSource(dataSource).defaultSchema(schema).load();
+        assertThat(v11.migrate().migrationsExecuted).isOne();
+        assertAppliedVersions(v11, "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11");
+        assertThat(upgrade.queryForObject("SELECT title FROM ticket WHERE id = ?", String.class, ticket)).isEqualTo("旧工单");
+        assertThat(upgrade.queryForObject("SELECT count(*) FROM audit_log", Long.class)).isZero();
     }
 
     @Test

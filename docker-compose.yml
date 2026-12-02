@@ -3,22 +3,62 @@ name: zhishu-support
 services:
   postgres:
     image: pgvector/pgvector:pg18
-    container_name: zhishu-postgres
     restart: unless-stopped
     environment:
       POSTGRES_DB: ${DB_NAME:-zhishu}
       POSTGRES_USER: ${DB_USERNAME:-zhishu}
-      POSTGRES_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD in the local .env file}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD in the local env file}
     ports:
-      - "${DB_PORT:-5432}:5432"
+      - "127.0.0.1:${DB_PORT:-5432}:5432"
     volumes:
       - zhishu-pg18-data:/var/lib/postgresql
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
       interval: 5s
       timeout: 5s
       retries: 12
       start_period: 10s
 
+  app:
+    profiles: [app]
+    image: ${ZHISHU_APP_IMAGE:-zhishu-support:local}
+    build:
+      context: .
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      SPRING_PROFILES_ACTIVE: compose
+      DB_NAME: ${DB_NAME:-zhishu}
+      DB_USERNAME: ${DB_USERNAME:-zhishu}
+      DB_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD in the local env file}
+      JWT_SECRET: ${JWT_SECRET:-}
+      JWT_EXPIRATION_MINUTES: ${JWT_EXPIRATION_MINUTES:-120}
+      ADMIN_INIT_ENABLED: ${ADMIN_INIT_ENABLED:-false}
+      ADMIN_INIT_USERNAME: ${ADMIN_INIT_USERNAME:-admin}
+      ADMIN_INIT_PASSWORD: ${ADMIN_INIT_PASSWORD:-}
+      KNOWLEDGE_STORAGE_ROOT: /data/uploads
+      KNOWLEDGE_EMBEDDING_ENDPOINT: ${KNOWLEDGE_EMBEDDING_ENDPOINT:-https://api.siliconflow.cn/v1/embeddings}
+      KNOWLEDGE_EMBEDDING_API_KEY: ${KNOWLEDGE_EMBEDDING_API_KEY:-}
+      KNOWLEDGE_EMBEDDING_DOCUMENT_TIMEOUT: ${KNOWLEDGE_EMBEDDING_DOCUMENT_TIMEOUT:-60s}
+      TICKET_AI_SUGGESTIONS_CHAT_ENDPOINT: ${TICKET_AI_SUGGESTIONS_CHAT_ENDPOINT:-}
+      TICKET_AI_SUGGESTIONS_CHAT_MODEL: ${TICKET_AI_SUGGESTIONS_CHAT_MODEL:-}
+      TICKET_AI_SUGGESTIONS_CHAT_API_KEY: ${TICKET_AI_SUGGESTIONS_CHAT_API_KEY:-}
+      TICKET_AI_SUGGESTIONS_CHAT_CONNECT_TIMEOUT: ${TICKET_AI_SUGGESTIONS_CHAT_CONNECT_TIMEOUT:-5s}
+      TICKET_AI_SUGGESTIONS_CHAT_READ_TIMEOUT: ${TICKET_AI_SUGGESTIONS_CHAT_READ_TIMEOUT:-30s}
+      TICKET_AI_SUGGESTIONS_TOP_K: ${TICKET_AI_SUGGESTIONS_TOP_K:-3}
+      TICKET_AI_SUGGESTIONS_MIN_SCORE: ${TICKET_AI_SUGGESTIONS_MIN_SCORE:-0.68}
+    ports:
+      - "127.0.0.1:${APP_PORT:-8080}:8080"
+    volumes:
+      - zhishu-uploads:/data/uploads
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/api/health"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+
 volumes:
   zhishu-pg18-data:
+  zhishu-uploads:

@@ -1,0 +1,14 @@
+spring:
+  datasource:
+    url: jdbc:postgresql://postgres:5432/${DB_NAME:zhishu}
+    username: ${DB_USERNAME:zhishu}
+    password: ${DB_PASSWORD}
+
+app:
+  admin-init:
+    enabled: ${ADMIN_INIT_ENABLED:false}
+    username: ${ADMIN_INIT_USERNAME:admin}
+    password: ${ADMIN_INIT_PASSWORD:}
+  jwt:
+    secret: ${JWT_SECRET}
+    expiration-minutes: ${JWT_EXPIRATION_MINUTES:120}

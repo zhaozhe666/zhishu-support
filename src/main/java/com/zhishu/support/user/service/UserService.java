@@ -1,5 +1,9 @@
 package com.zhishu.support.user.service;
 
+import com.zhishu.support.audit.AuditAction;
+import com.zhishu.support.audit.AuditService;
+import com.zhishu.support.audit.AuditTargetType;
+import com.zhishu.support.auth.security.LoginUser;
 import com.zhishu.support.user.dto.CreateUserRequest;
 import com.zhishu.support.user.dto.CurrentUserResponse;
 import com.zhishu.support.user.dto.UpdateUserRolesRequest;
@@ -14,32 +18,40 @@ import org.springframework.dao.DuplicateKeyException;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
 
+import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 @Service
 public class UserService {
 
     private static final String STATUS_ENABLED = "ENABLED";
     private static final String DEFAULT_ROLE_CODE = "CUSTOMER";
+    private static final String ADMIN_ROLE_CODE = "ADMIN";
+    private static final String LAST_ADMIN_CONFLICT = "必须保留至少一名启用的管理员";
 
     private final AppUserMapper appUserMapper;
     private final RoleMapper roleMapper;
     private final UserRoleMapper userRoleMapper;
     private final PasswordEncoder passwordEncoder;
+    private final AuditService auditService;
 
     public UserService(AppUserMapper appUserMapper,
                        RoleMapper roleMapper,
                        UserRoleMapper userRoleMapper,
-                       PasswordEncoder passwordEncoder) {
+                       PasswordEncoder passwordEncoder,
+                       AuditService auditService) {
         this.appUserMapper = appUserMapper;
         this.roleMapper = roleMapper;
         this.userRoleMapper = userRoleMapper;
         this.passwordEncoder = passwordEncoder;
+        this.auditService = auditService;
     }
 
     /**
@@ -62,7 +74,7 @@ public class UserService {
      * 插入用户和绑定角色在同一事务中，任一步失败都不会留下半条数据。
      */
     @Transactional
-    public UserResponse createCustomerUser(CreateUserRequest request) {
+    public UserResponse createCustomerUser(LoginUser admin, CreateUserRequest request) {
         String username = request.username();
         if (appUserMapper.findByUsername(username) != null) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "用户名已存在");
@@ -81,23 +93,25 @@ public class UserService {
         } catch (DuplicateKeyException e) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "用户名已存在");
         }
-        userRoleMapper.bindRole(user.getId(), customerRole.getId());
-
-        return toUserResponse(user);
+        if (userRoleMapper.bindRole(user.getId(), customerRole.getId()) != 1) {
+            throw new IllegalStateException("未能绑定新用户的默认角色");
+        }
+        var saved = toUserResponse(appUserMapper.selectById(user.getId()));
+        auditService.logSuccessInTransaction(admin.userId(), AuditAction.CREATE_USER, AuditTargetType.USER,
+                user.getId(), Map.of("roles", saved.roles(), "status", saved.status()));
+        return saved;
     }
 
     /**
      * 由管理员把用户的角色整体替换为请求中的列表；删除旧关联和写入新关联在同一事务中。
      * 列表中的重复角色只保留一个，否则会撞上 user_role 的复合主键。
-     * 替换前先用 SELECT ... FOR UPDATE 锁住 app_user 中该用户的行，让同一用户的并发整体替换串行执行，
-     * 避免两个事务的删除/插入交错后把两组角色合并；锁在事务提交或回滚时由数据库自动释放。
+     * 按共享 ADMIN 角色行、目标用户行的顺序加锁；事务完成前不会放行另一笔角色或状态变更。
      */
-    @Transactional
-    public UserResponse setUserRoles(Long userId, UpdateUserRolesRequest request) {
-        AppUser user = appUserMapper.selectByIdForUpdate(userId);
-        if (user == null) {
-            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "用户不存在");
-        }
+    @Transactional(isolation = Isolation.READ_COMMITTED)
+    public UserResponse setUserRoles(LoginUser admin, Long userId, UpdateUserRolesRequest request) {
+        long adminRoleId = lockAdminMutations();
+        AppUser user = requireLockedUser(userId);
+        var before = toUserResponse(user);
 
         Map<String, Role> roles = new LinkedHashMap<>();
         for (String code : request.roles()) {
@@ -108,30 +122,71 @@ public class UserService {
             roles.putIfAbsent(code, role);
         }
 
+        Set<String> previousRoles = Set.copyOf(before.roles());
+        if (previousRoles.equals(roles.keySet())) {
+            return before;
+        }
+        requireRemainingEnabledAdmin(adminRoleId, before, before.status(), roles.keySet());
         userRoleMapper.deleteByUserId(userId);
         for (Role role : roles.values()) {
-            userRoleMapper.bindRole(userId, role.getId());
+            if (userRoleMapper.bindRole(userId, role.getId()) != 1) {
+                throw new IllegalStateException("未能写入用户角色");
+            }
         }
-        return toUserResponse(user);
+        var saved = toUserResponse(user);
+        if (!previousRoles.equals(Set.copyOf(saved.roles()))) {
+            auditService.logSuccessInTransaction(admin.userId(), AuditAction.CHANGE_USER_ROLES, AuditTargetType.USER,
+                    userId, Map.of("fromRoles", before.roles(), "toRoles", saved.roles()));
+        }
+        return saved;
     }
 
     /**
      * 由管理员启用或停用账号。停用后登录会被拒绝，已签发的令牌也无法再通过认证。
      * 只更新 status 一列，不回写用户名和密码哈希。
      */
-    public UserResponse setUserStatus(Long userId, UpdateUserStatusRequest request) {
-        requireUser(userId);
+    @Transactional(isolation = Isolation.READ_COMMITTED)
+    public UserResponse setUserStatus(LoginUser admin, Long userId, UpdateUserStatusRequest request) {
+        long adminRoleId = lockAdminMutations();
+        var before = toUserResponse(requireLockedUser(userId));
+        if (before.status().equals(request.status())) {
+            return before;
+        }
+        requireRemainingEnabledAdmin(adminRoleId, before, request.status(), before.roles());
 
         AppUser update = new AppUser();
         update.setId(userId);
         update.setStatus(request.status());
         appUserMapper.updateById(update);
 
-        return toUserResponse(appUserMapper.selectById(userId));
+        var saved = toUserResponse(appUserMapper.selectById(userId));
+        if (!before.status().equals(saved.status())) {
+            auditService.logSuccessInTransaction(admin.userId(), AuditAction.CHANGE_USER_STATUS, AuditTargetType.USER,
+                    userId, Map.of("fromStatus", before.status(), "toStatus", saved.status()));
+        }
+        return saved;
     }
 
-    private AppUser requireUser(Long userId) {
-        AppUser user = appUserMapper.selectById(userId);
+    private long lockAdminMutations() {
+        Long adminRoleId = roleMapper.lockAdminRole();
+        if (adminRoleId == null) {
+            throw new IllegalStateException("内置角色 ADMIN 未初始化，请确认 Flyway V2 迁移已执行");
+        }
+        return adminRoleId;
+    }
+
+    private void requireRemainingEnabledAdmin(long adminRoleId, UserResponse before, String nextStatus,
+                                              Collection<String> nextRoles) {
+        boolean wasEnabledAdmin = STATUS_ENABLED.equals(before.status()) && before.roles().contains(ADMIN_ROLE_CODE);
+        boolean remainsEnabledAdmin = STATUS_ENABLED.equals(nextStatus) && nextRoles.contains(ADMIN_ROLE_CODE);
+        // 独立 SQL 在 READ COMMITTED 下读取等待共享锁期间已提交的变化。检查通过后才允许写入。
+        if (wasEnabledAdmin && !remainsEnabledAdmin && !appUserMapper.existsOtherEnabledAdmin(adminRoleId, before.id())) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, LAST_ADMIN_CONFLICT);
+        }
+    }
+
+    private AppUser requireLockedUser(Long userId) {
+        AppUser user = appUserMapper.selectByIdForMutation(userId);
         if (user == null) {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND, "用户不存在");
         }

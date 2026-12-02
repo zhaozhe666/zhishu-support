@@ -15,18 +15,26 @@ public interface AppUserMapper extends BaseMapper<AppUser> {
     }
 
     /**
-     * 按主键查询并锁住 app_user 中对应的用户行（SELECT ... FOR UPDATE）。
-     * 用于让同一用户的角色整体替换串行执行：锁的是用户行而不是 user_role 关联行，
-     * 因为用户原本可能一条角色关联都没有。
+     * 角色替换和启停共用用户行锁：即使没有角色关联，也能串行读写同一账号。
+     * 不修改用户键，使用 FOR NO KEY UPDATE，允许审计外键对操作者获取 KEY SHARE。
      * 必须在事务中调用，行锁由数据库在事务提交或回滚时自动释放。
      */
     @Select("""
             SELECT id, username, password_hash, status, created_at
             FROM app_user
             WHERE id = #{id}
-            FOR UPDATE
+            FOR NO KEY UPDATE
             """)
-    AppUser selectByIdForUpdate(@Param("id") Long id);
+    AppUser selectByIdForMutation(@Param("id") Long id);
+
+    @Select("""
+            SELECT EXISTS (
+                SELECT 1 FROM user_role ur
+                JOIN app_user u ON u.id = ur.user_id
+                WHERE ur.role_id = #{adminRoleId} AND u.status = 'ENABLED' AND u.id <> #{targetId}
+            )
+            """)
+    boolean existsOtherEnabledAdmin(@Param("adminRoleId") long adminRoleId, @Param("targetId") long targetId);
 
     /** 在事务内固定用户资格，允许其他事务读取用户和插入以该用户为外键的记录。 */
     @Select("""

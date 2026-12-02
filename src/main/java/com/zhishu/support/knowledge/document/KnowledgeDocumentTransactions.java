@@ -1,5 +1,8 @@
 package com.zhishu.support.knowledge.document;
 
+import com.zhishu.support.audit.AuditAction;
+import com.zhishu.support.audit.AuditService;
+import com.zhishu.support.audit.AuditTargetType;
 import com.zhishu.support.knowledge.KnowledgeFileType;
 import com.zhishu.support.knowledge.ingest.KnowledgeImportService;
 import com.zhishu.support.knowledge.persistence.KnowledgeChunkMapper;
@@ -11,6 +14,7 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
 
 import java.util.List;
+import java.util.Map;
 
 @Service
 class KnowledgeDocumentTransactions {
@@ -18,10 +22,12 @@ class KnowledgeDocumentTransactions {
     private static final int INSERT_BATCH = 32;
     private final KnowledgeDocumentMapper documents;
     private final KnowledgeChunkMapper chunks;
+    private final AuditService auditService;
 
-    KnowledgeDocumentTransactions(KnowledgeDocumentMapper documents, KnowledgeChunkMapper chunks) {
+    KnowledgeDocumentTransactions(KnowledgeDocumentMapper documents, KnowledgeChunkMapper chunks, AuditService auditService) {
         this.documents = documents;
         this.chunks = chunks;
+        this.auditService = auditService;
     }
 
     @Transactional(isolation = Isolation.READ_COMMITTED)
@@ -30,14 +36,14 @@ class KnowledgeDocumentTransactions {
                 file.storageKey(), file.sizeBytes(), file.contentSha256());
         Long id = documents.insertProcessing(newDocument, uploaderId, model);
         if (id != null) {
-            return new Registration(id, null);
+            return new Registration(id, null, uploaderId);
         }
         // 并发冲突的记录可能不在 INSERT 的快照中；独立 SELECT 读取其已提交的状态。
         var existing = documents.findByContentSha256(file.contentSha256());
         if (existing == null) {
             throw new IllegalStateException("Conflicting knowledge document not found");
         }
-        return new Registration(existing.id(), existing.status());
+        return new Registration(existing.id(), existing.status(), uploaderId);
     }
 
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
@@ -48,7 +54,7 @@ class KnowledgeDocumentTransactions {
     }
 
     @Transactional
-    public KnowledgeDocumentService.DocumentSummary setEnabled(long id, boolean enabled, String model) {
+    public KnowledgeDocumentService.DocumentSummary setEnabled(long operatorId, long id, boolean enabled, String model) {
         var document = requireLocked(id);
         if (enabled) {
             if (!"READY".equals(document.status())) {
@@ -61,18 +67,23 @@ class KnowledgeDocumentTransactions {
             // 使已经领取任务的处理者失去写入资格，即使之后再次进入 PROCESSING。
             documents.disable(id);
         }
-        return KnowledgeDocumentService.DocumentSummary.from(documents.summary(id));
+        var saved = documents.summary(id);
+        if (!document.status().equals(saved.status())) {
+            auditService.logSuccessInTransaction(operatorId, AuditAction.CHANGE_DOCUMENT_STATUS, AuditTargetType.DOCUMENT,
+                    id, Map.of("fromStatus", document.status(), "toStatus", saved.status()));
+        }
+        return KnowledgeDocumentService.DocumentSummary.from(saved);
     }
 
     @Transactional
-    public ProcessingJob beginReprocess(long id) {
+    public ProcessingJob beginReprocess(long operatorId, long id) {
         var document = requireLocked(id);
         if ("PROCESSING".equals(document.status())) {
             throw problem(HttpStatus.CONFLICT, id, document.status(), "知识文档正在处理，不能重复发起");
         }
         documents.beginReprocess(id);
         return new ProcessingJob(id, document.processingVersion() + 1, "DISABLED".equals(document.status()),
-                document.name(), document.fileType(), document.fileSize(), document.storageKey());
+                document.name(), document.fileType(), document.fileSize(), document.storageKey(), operatorId, true);
     }
 
     @Transactional
@@ -91,6 +102,21 @@ class KnowledgeDocumentTransactions {
                 throw new IllegalStateException("Knowledge chunk insert count mismatch");
             }
         }
+
+        // 文档上传成功审计 - 在同一事务中记录
+        auditService.logSuccessInTransaction(
+                job.operatorId(),
+                AuditAction.UPLOAD_DOCUMENT,
+                AuditTargetType.DOCUMENT,
+                job.id(),
+                Map.of(
+                        "fileType", job.type().name(),
+                        "sizeBytes", job.sizeBytes(),
+                        "chunkCount", prepared.size(),
+                        "status", job.successStatus(),
+                        "trigger", job.reprocess() ? "REPROCESS" : "UPLOAD"
+                )
+        );
     }
 
     @Transactional
@@ -122,11 +148,11 @@ class KnowledgeDocumentTransactions {
         return error;
     }
 
-    record Registration(long documentId, String existingStatus) {
+    record Registration(long documentId, String existingStatus, long uploaderId) {
     }
 
     record ProcessingJob(long id, long version, boolean keepDisabled, String name, KnowledgeFileType type,
-                         long sizeBytes, String storageKey) {
+                         long sizeBytes, String storageKey, long operatorId, boolean reprocess) {
         String successStatus() {
             return keepDisabled ? "DISABLED" : "READY";
         }

@@ -44,19 +44,21 @@ public class UserController {
     @Operation(summary = "创建用户", description = "仅管理员可用；新用户默认启用并绑定客户角色，密码以 BCrypt 哈希保存")
     @PostMapping
     @ResponseStatus(HttpStatus.CREATED)
-    public UserResponse create(@Valid @RequestBody CreateUserRequest request) {
-        return userService.createCustomerUser(request);
+    public UserResponse create(@AuthenticationPrincipal LoginUser admin, @Valid @RequestBody CreateUserRequest request) {
+        return userService.createCustomerUser(admin, request);
     }
 
-    @Operation(summary = "设置用户角色", description = "仅管理员可用；用请求中的角色列表替换该用户的全部角色")
+    @Operation(summary = "设置用户角色", description = "仅管理员可用；替换用户的全部角色。若会移除最后一名启用管理员，返回 409")
     @PutMapping("/{id}/roles")
-    public UserResponse setRoles(@PathVariable Long id, @Valid @RequestBody UpdateUserRolesRequest request) {
-        return userService.setUserRoles(id, request);
+    public UserResponse setRoles(@AuthenticationPrincipal LoginUser admin, @PathVariable Long id,
+                                 @Valid @RequestBody UpdateUserRolesRequest request) {
+        return userService.setUserRoles(admin, id, request);
     }
 
-    @Operation(summary = "启用或停用账号", description = "仅管理员可用；停用后该账号无法登录，已签发的令牌也立即失效")
+    @Operation(summary = "启用或停用账号", description = "仅管理员可用；停用会使已签发的令牌失效。若目标是最后一名启用管理员，返回 409")
     @PutMapping("/{id}/status")
-    public UserResponse setStatus(@PathVariable Long id, @Valid @RequestBody UpdateUserStatusRequest request) {
-        return userService.setUserStatus(id, request);
+    public UserResponse setStatus(@AuthenticationPrincipal LoginUser admin, @PathVariable Long id,
+                                  @Valid @RequestBody UpdateUserStatusRequest request) {
+        return userService.setUserStatus(admin, id, request);
     }
 }

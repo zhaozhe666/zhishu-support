@@ -1,0 +1,6 @@
+# Build context is an allowlist: no .env, sources, uploads, backups or test output.
+**
+!Dockerfile
+!target/
+target/*
+!target/support-*.jar
