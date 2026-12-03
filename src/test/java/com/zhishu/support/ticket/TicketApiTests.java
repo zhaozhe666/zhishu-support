@@ -134,6 +134,37 @@ class TicketApiTests {
     }
 
     @Test
+    void onlyAdminCanReadEnabledAgentsOrderedByNonClosedWorkload() throws Exception {
+        String path = "/api/users/assignable-agents";
+        AppUser admin = createUser("ADMIN");
+        AppUser customer = createUser("CUSTOMER");
+        AppUser mixed = createUser("AGENT", "CUSTOMER");
+        AppUser firstIdle = createUser("AGENT");
+        AppUser secondIdle = createUser("AGENT");
+        AppUser disabled = createUser("AGENT");
+        disabled.setStatus("DISABLED");
+        appUserMapper.updateById(disabled);
+        for (TicketStatus status : List.of(TicketStatus.IN_PROGRESS, TicketStatus.RESOLVED, TicketStatus.CLOSED)) {
+            Ticket ticket = ticketMapper.selectById(seedTicket(customer, mixed, FIXED_TIME));
+            ticket.setStatus(status);
+            ticketMapper.updateById(ticket);
+        }
+
+        mockMvc.perform(get(path)).andExpect(status().isUnauthorized());
+        for (AppUser user : List.of(customer, firstIdle)) {
+            mockMvc.perform(get(path).with(bearer(user))).andExpect(status().isForbidden());
+        }
+        mockMvc.perform(get(path).with(bearer(admin)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$[*].id", contains(firstIdle.getId().intValue(), secondIdle.getId().intValue(),
+                        mixed.getId().intValue())))
+                .andExpect(jsonPath("$[*].username", contains(firstIdle.getUsername(), secondIdle.getUsername(),
+                        mixed.getUsername())))
+                .andExpect(jsonPath("$[*].openTicketCount", contains(0, 0, 2)))
+                .andExpect(jsonPath("$[0].length()").value(3));
+    }
+
+    @Test
     void agentSeesOnlyAssignedTicketsAndAdminSeesAll() throws Exception {
         AppUser customer = createUser("CUSTOMER");
         AppUser agent = createUser("AGENT");

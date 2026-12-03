@@ -39,7 +39,7 @@ public class SecurityConfig {
                 .authorizeHttpRequests(auth -> auth
                         .requestMatchers(PUBLIC_PATHS).permitAll()
                         // MVC 的 GET 处理方法也处理 HEAD；按整个路径鉴权。
-                        .requestMatchers("/api/audit-logs").hasRole("ADMIN")
+                        .requestMatchers("/api/audit-logs", "/api/users/assignable-agents").hasRole("ADMIN")
                         // 创建用户、设置角色、启用和停用账号仅管理员可用；JwtAuthenticationFilter 把数据库中的角色映射为 ROLE_ 前缀的权限
                         .requestMatchers("/api/knowledge/documents", "/api/knowledge/documents/**").hasRole("ADMIN")
                         .requestMatchers(HttpMethod.POST, "/api/users", "/api/tickets/*/assign").hasRole("ADMIN")

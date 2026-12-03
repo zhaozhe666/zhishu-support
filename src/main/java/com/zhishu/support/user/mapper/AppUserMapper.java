@@ -2,13 +2,28 @@ package com.zhishu.support.user.mapper;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
+import com.zhishu.support.user.dto.AssignableAgent;
 import com.zhishu.support.user.entity.AppUser;
 import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;
 import org.apache.ibatis.annotations.Select;
 
+import java.util.List;
+
 @Mapper
 public interface AppUserMapper extends BaseMapper<AppUser> {
+
+    @Select("""
+            SELECT u.id, u.username, COUNT(t.id) AS open_ticket_count
+            FROM app_user u
+            JOIN user_role ur ON ur.user_id = u.id
+            JOIN role r ON r.id = ur.role_id AND r.code = 'AGENT'
+            LEFT JOIN ticket t ON t.assignee_id = u.id AND t.status <> 'CLOSED'
+            WHERE u.status = 'ENABLED'
+            GROUP BY u.id, u.username
+            ORDER BY open_ticket_count, u.id
+            """)
+    List<AssignableAgent> selectAssignableAgents();
 
     default AppUser findByUsername(String username) {
         return selectOne(new LambdaQueryWrapper<AppUser>().eq(AppUser::getUsername, username));
