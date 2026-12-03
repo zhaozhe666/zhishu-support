@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { watch } from 'vue'
 import { useRouter } from 'vue-router'
-import { allowedEntries, logout, session } from './auth'
+import { allowedEntries, logout, restoreSession, restoreState, session } from './auth'
 
 const router = useRouter()
 watch(session, active => {
@@ -10,7 +10,11 @@ watch(session, active => {
 </script>
 
 <template>
-  <template v-if="session">
+  <main v-if="restoreState !== 'ready'" class="login-layout">
+    <button v-if="restoreState === 'unavailable'" class="primary" @click="restoreSession">无法连接，点击重试</button>
+    <p v-else role="status">正在验证登录状态…</p>
+  </main>
+  <template v-else-if="session">
     <header class="topbar">
       <div class="topbar-inner">
         <span class="brand">知枢智能服务</span>

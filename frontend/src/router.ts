@@ -1,5 +1,5 @@
 import { createRouter, createWebHistory, type RouteLocationNormalized } from 'vue-router'
-import { allowedEntries, session, ticketEntries } from './auth'
+import { allowedEntries, initialSessionReady, session, ticketEntries } from './auth'
 import LoginPage from './LoginPage.vue'
 import KnowledgeDocuments from './knowledge/KnowledgeDocuments.vue'
 import CustomerAssistant from './CustomerAssistant.vue'
@@ -24,7 +24,8 @@ export const router = createRouter({
   ],
 })
 
-router.beforeEach(to => {
+router.beforeEach(async to => {
+  await initialSessionReady
   if (!session.value) return to.path === '/login' || {
     path: '/login', query: to.path === '/' ? {} : { next: to.fullPath },
   }

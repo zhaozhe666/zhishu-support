@@ -15,6 +15,17 @@ interface Session {
 
 export const session = shallowRef<Session | null>(null)
 export const loginNotice = shallowRef('')
+const tokenKey = 'zhishu.accessToken'
+let identityController = new AbortController()
+
+export const restoreState = shallowRef<'idle' | 'checking' | 'unavailable' | 'ready'>('idle')
+let resolveStartup!: () => void
+export const initialSessionReady = new Promise<void>(resolve => { resolveStartup = resolve })
+
+function finishStartup() {
+  restoreState.value = 'ready'
+  resolveStartup()
+}
 
 export const ticketEntries = [
   { role: 'CUSTOMER', path: '/tickets', title: '我的工单' },
@@ -29,25 +40,75 @@ export function allowedEntries() {
   return entries.filter(entry => session.value?.user.roles.includes(entry.role))
 }
 
-export async function login(username: string, password: string, signal: AbortSignal) {
-  const response = await request('/auth/login', {
-    method: 'POST', body: JSON.stringify({ username, password }), signal,
-  })
-  const { accessToken } = await response.json()
-  const me = await request('/users/me', { signal }, accessToken)
+async function startVerifiedSession(token: string, signal: AbortSignal) {
+  const me = await request('/users/me', { signal }, token)
   const user: CurrentUser = await me.json()
   signal.throwIfAborted()
   if (!entries.some(entry => user.roles.includes(entry.role))) {
     throw new ApiError(403, '该账号暂无可用的角色入口。', null)
   }
-  session.value = shallowReactive({ token: accessToken, user, controller: new AbortController() })
+  try {
+    sessionStorage.setItem(tokenKey, token)
+  } catch {
+    // Storage may be disabled. The verified session still works in memory.
+  }
+  session.value = shallowReactive({ token, user, controller: new AbortController() })
   loginNotice.value = ''
 }
 
-export function logout(notice = '') {
+export async function login(username: string, password: string, pageSignal: AbortSignal) {
+  identityController.abort()
+  identityController = new AbortController()
+  const signal = AbortSignal.any([identityController.signal, pageSignal])
+  const response = await request('/auth/login', {
+    method: 'POST', body: JSON.stringify({ username, password }), signal,
+  })
+  const { accessToken } = await response.json()
+  await startVerifiedSession(accessToken, signal)
+}
+
+export async function restoreSession() {
+  if (restoreState.value === 'checking' || restoreState.value === 'ready') return
+  restoreState.value = 'checking'
+  let token: string | null
+  try {
+    token = sessionStorage.getItem(tokenKey)
+  } catch {
+    token = null
+  }
+  if (!token) {
+    finishStartup()
+    return
+  }
+  const { signal } = identityController
+  try {
+    await startVerifiedSession(token, AbortSignal.any([signal, AbortSignal.timeout(15_000)]))
+    finishStartup()
+  } catch (error) {
+    if (signal.aborted) return
+    if (error instanceof ApiError && (error.status === 401 || error.status === 403)) {
+      logout(error.status === 401 ? '登录已失效，请重新登录。' : '当前账号没有可用入口，请重新登录。')
+    } else {
+      restoreState.value = 'unavailable'
+    }
+  }
+}
+
+export function clearPageSession() {
+  identityController.abort()
   session.value?.controller.abort()
   session.value = null
+}
+
+export function logout(notice = '') {
+  clearPageSession()
+  try {
+    sessionStorage.removeItem(tokenKey)
+  } catch {
+    // Storage may be disabled for this tab.
+  }
   loginNotice.value = notice
+  finishStartup()
 }
 
 export async function refreshCurrentUser() {
