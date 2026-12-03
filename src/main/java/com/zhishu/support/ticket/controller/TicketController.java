@@ -1,6 +1,6 @@
 package com.zhishu.support.ticket.controller;
 
-import com.zhishu.support.auth.security.LoginUser;
+import com.zhishu.support.common.security.LoginUser;
 import com.zhishu.support.common.config.OpenApiConfig;
 import com.zhishu.support.ticket.dto.AssignTicketRequest;
 import com.zhishu.support.ticket.dto.CreateTicketMessageRequest;

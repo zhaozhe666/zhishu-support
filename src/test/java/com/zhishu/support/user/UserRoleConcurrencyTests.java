@@ -1,6 +1,6 @@
 package com.zhishu.support.user;
 
-import com.zhishu.support.auth.security.LoginUser;
+import com.zhishu.support.common.security.LoginUser;
 import com.zhishu.support.user.dto.UpdateUserRolesRequest;
 import com.zhishu.support.user.dto.UserResponse;
 import com.zhishu.support.user.entity.AppUser;

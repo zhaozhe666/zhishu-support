@@ -3,7 +3,7 @@ package com.zhishu.support.user.service;
 import com.zhishu.support.audit.AuditAction;
 import com.zhishu.support.audit.AuditService;
 import com.zhishu.support.audit.AuditTargetType;
-import com.zhishu.support.auth.security.LoginUser;
+import com.zhishu.support.common.security.LoginUser;
 import com.zhishu.support.user.dto.CreateUserRequest;
 import com.zhishu.support.user.dto.CurrentUserResponse;
 import com.zhishu.support.user.dto.UpdateUserRolesRequest;

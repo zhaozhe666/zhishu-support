@@ -1,6 +1,6 @@
 package com.zhishu.support.ticket;
 
-import com.zhishu.support.auth.security.LoginUser;
+import com.zhishu.support.common.security.LoginUser;
 import com.zhishu.support.auth.service.JwtService;
 import com.zhishu.support.ticket.dto.CreateTicketRequest;
 import com.zhishu.support.ticket.entity.Ticket;

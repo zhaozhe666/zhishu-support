@@ -1,6 +1,6 @@
 package com.zhishu.support.ticket.suggestion;
 
-import com.zhishu.support.auth.security.LoginUser;
+import com.zhishu.support.common.security.LoginUser;
 import com.zhishu.support.knowledge.KnowledgeRetrievalService;
 import com.zhishu.support.knowledge.embedding.KnowledgeEmbeddings;
 import org.slf4j.Logger;

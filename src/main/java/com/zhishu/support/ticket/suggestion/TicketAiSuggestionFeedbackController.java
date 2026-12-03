@@ -1,7 +1,7 @@
 package com.zhishu.support.ticket.suggestion;
 
 import com.fasterxml.jackson.annotation.JsonAnySetter;
-import com.zhishu.support.auth.security.LoginUser;
+import com.zhishu.support.common.security.LoginUser;
 import com.zhishu.support.common.config.OpenApiConfig;
 import com.zhishu.support.ticket.dto.CreateTicketMessageRequest.ContentDeserializer;
 import io.swagger.v3.oas.annotations.Operation;

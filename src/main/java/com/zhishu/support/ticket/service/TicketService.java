@@ -3,7 +3,7 @@ package com.zhishu.support.ticket.service;
 import com.zhishu.support.audit.AuditAction;
 import com.zhishu.support.audit.AuditService;
 import com.zhishu.support.audit.AuditTargetType;
-import com.zhishu.support.auth.security.LoginUser;
+import com.zhishu.support.common.security.LoginUser;
 import com.zhishu.support.ticket.dto.CreateTicketRequest;
 import com.zhishu.support.ticket.dto.TicketDetailResponse;
 import com.zhishu.support.ticket.dto.TicketHistoryResponse;
@@ -26,9 +26,7 @@ import com.zhishu.support.ticket.mapper.TicketMapper.AutoCloseCandidate;
 import com.zhishu.support.ticket.mapper.TicketMessageMapper;
 import com.zhishu.support.ticket.service.TicketStateMachine.Action;
 import com.zhishu.support.ticket.suggestion.TicketAiSuggestionFeedbackService;
-import com.zhishu.support.user.entity.AppUser;
-import com.zhishu.support.user.mapper.AppUserMapper;
-import com.zhishu.support.user.mapper.UserRoleMapper;
+import com.zhishu.support.user.service.AgentEligibilityService;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Isolation;
@@ -49,20 +47,17 @@ public class TicketService {
     private final TicketMapper ticketMapper;
     private final TicketHistoryMapper historyMapper;
     private final TicketMessageMapper messageMapper;
-    private final AppUserMapper appUserMapper;
-    private final UserRoleMapper userRoleMapper;
+    private final AgentEligibilityService agentEligibility;
     private final TicketAiSuggestionFeedbackService suggestionFeedback;
     private final AuditService auditService;
 
     public TicketService(TicketMapper ticketMapper, TicketHistoryMapper historyMapper,
-                         TicketMessageMapper messageMapper, AppUserMapper appUserMapper,
-                         UserRoleMapper userRoleMapper, TicketAiSuggestionFeedbackService suggestionFeedback,
-                         AuditService auditService) {
+                         TicketMessageMapper messageMapper, AgentEligibilityService agentEligibility,
+                         TicketAiSuggestionFeedbackService suggestionFeedback, AuditService auditService) {
         this.ticketMapper = ticketMapper;
         this.historyMapper = historyMapper;
         this.messageMapper = messageMapper;
-        this.appUserMapper = appUserMapper;
-        this.userRoleMapper = userRoleMapper;
+        this.agentEligibility = agentEligibility;
         this.suggestionFeedback = suggestionFeedback;
         this.auditService = auditService;
     }
@@ -118,10 +113,7 @@ public class TicketService {
         if (ticket.getAssigneeId() != null) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "工单已有负责人，不能重复指派");
         }
-        // 共享锁阻止期间的角色替换和账号状态更新，同时允许其他事务插入引用该用户的记录。
-        AppUser assignee = appUserMapper.selectByIdForShare(assigneeId);
-        if (assignee == null || !"ENABLED".equals(assignee.getStatus())
-                || userRoleMapper.selectRolesByUserId(assigneeId).stream().noneMatch(role -> "AGENT".equals(role.getCode()))) {
+        if (!agentEligibility.isEnabledAgentForShare(assigneeId)) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "负责人必须是存在、启用且具有 AGENT 角色的用户");
         }
 

@@ -3,9 +3,8 @@ package com.zhishu.support.ticket.suggestion;
 import com.zhishu.support.audit.AuditAction;
 import com.zhishu.support.audit.AuditService;
 import com.zhishu.support.audit.AuditTargetType;
-import com.zhishu.support.auth.security.LoginUser;
-import com.zhishu.support.user.mapper.AppUserMapper;
-import com.zhishu.support.user.mapper.UserRoleMapper;
+import com.zhishu.support.common.security.LoginUser;
+import com.zhishu.support.user.service.AgentEligibilityService;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
@@ -28,14 +27,13 @@ public class TicketAiSuggestionFeedbackService {
             """;
 
     private final JdbcTemplate jdbc;
-    private final AppUserMapper users;
-    private final UserRoleMapper roles;
+    private final AgentEligibilityService agentEligibility;
     private final AuditService auditService;
 
-    public TicketAiSuggestionFeedbackService(JdbcTemplate jdbc, AppUserMapper users, UserRoleMapper roles, AuditService auditService) {
+    public TicketAiSuggestionFeedbackService(JdbcTemplate jdbc, AgentEligibilityService agentEligibility,
+                                             AuditService auditService) {
         this.jdbc = jdbc;
-        this.users = users;
-        this.roles = roles;
+        this.agentEligibility = agentEligibility;
         this.auditService = auditService;
     }
 
@@ -65,9 +63,7 @@ public class TicketAiSuggestionFeedbackService {
         var ticket = jdbc.query(sql, (rs, row) -> rs.getLong(1), id, user.userId())
                 .stream().findFirst().orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND,
                         "工单或 AI 建议不存在，或当前客服无权操作"));
-        var account = users.selectByIdForShare(user.userId());
-        if (account == null || !"ENABLED".equals(account.getStatus())
-                || roles.selectRolesByUserId(user.userId()).stream().noneMatch(role -> "AGENT".equals(role.getCode()))) {
+        if (!agentEligibility.isEnabledAgentForShare(user.userId())) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "当前用户已不具备客服权限");
         }
         return ticket;

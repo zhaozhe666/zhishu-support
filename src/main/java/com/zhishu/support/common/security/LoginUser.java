@@ -1,4 +1,4 @@
-package com.zhishu.support.auth.security;
+package com.zhishu.support.common.security;
 
 import java.util.List;
 

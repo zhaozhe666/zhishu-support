@@ -1,6 +1,6 @@
 package com.zhishu.support.knowledge.document;
 
-import com.zhishu.support.auth.security.LoginUser;
+import com.zhishu.support.common.security.LoginUser;
 import com.zhishu.support.knowledge.KnowledgeFileType;
 import com.zhishu.support.knowledge.embedding.KnowledgeEmbeddings;
 import com.zhishu.support.knowledge.ingest.KnowledgeImportService;

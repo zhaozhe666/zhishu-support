@@ -1,6 +1,6 @@
 package com.zhishu.support.user.controller;
 
-import com.zhishu.support.auth.security.LoginUser;
+import com.zhishu.support.common.security.LoginUser;
 import com.zhishu.support.common.config.OpenApiConfig;
 import com.zhishu.support.user.dto.CreateUserRequest;
 import com.zhishu.support.user.dto.CurrentUserResponse;

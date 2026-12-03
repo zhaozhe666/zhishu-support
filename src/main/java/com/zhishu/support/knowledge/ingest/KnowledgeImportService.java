@@ -1,6 +1,6 @@
 package com.zhishu.support.knowledge.ingest;
 
-import com.zhishu.support.auth.security.LoginUser;
+import com.zhishu.support.common.security.LoginUser;
 import com.zhishu.support.knowledge.KnowledgeFileType;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.http.HttpStatus;

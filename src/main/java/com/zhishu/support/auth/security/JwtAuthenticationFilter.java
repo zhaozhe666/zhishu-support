@@ -2,6 +2,7 @@ package com.zhishu.support.auth.security;
 
 import com.zhishu.support.auth.exception.JwtException;
 import com.zhishu.support.auth.service.JwtService;
+import com.zhishu.support.common.security.LoginUser;
 import com.zhishu.support.common.web.ProblemDetailWriter;
 import com.zhishu.support.user.entity.AppUser;
 import com.zhishu.support.user.entity.Role;

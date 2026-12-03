@@ -1,6 +1,6 @@
 package com.zhishu.support.audit;
 
-import com.zhishu.support.auth.security.LoginUser;
+import com.zhishu.support.common.security.LoginUser;
 import com.zhishu.support.auth.service.JwtService;
 import com.zhishu.support.knowledge.embedding.KnowledgeEmbeddingClient;
 import com.zhishu.support.ticket.mapper.TicketMapper;
