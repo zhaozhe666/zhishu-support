@@ -1,5 +1,6 @@
 package com.zhishu.support.assistant;
 
+import com.zhishu.support.auth.SessionJwtFixtures;
 import com.zhishu.support.auth.service.JwtService;
 import com.zhishu.support.common.chat.ChatCompletionsClient;
 import com.zhishu.support.common.chat.ChatTransportTestSupport;
@@ -1043,7 +1044,7 @@ class CustomerAssistantTests {
     }
 
     private String bearer(AppUser user) {
-        return "Bearer " + tokens.issueToken(user, List.of());
+        return "Bearer " + SessionJwtFixtures.issue(jdbc, tokens, user, List.of());
     }
 
     private HttpResponse<String> send(HttpRequest request) throws Exception {

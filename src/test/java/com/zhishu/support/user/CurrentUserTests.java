@@ -1,5 +1,6 @@
 package com.zhishu.support.user;
 
+import com.zhishu.support.auth.PostgresTestTarget;
 import com.jayway.jsonpath.JsonPath;
 import com.nimbusds.jose.JOSEObjectType;
 import com.nimbusds.jose.JWSAlgorithm;
@@ -7,24 +8,27 @@ import com.nimbusds.jose.JWSHeader;
 import com.nimbusds.jose.crypto.MACSigner;
 import com.nimbusds.jwt.JWTClaimsSet;
 import com.nimbusds.jwt.SignedJWT;
+import com.zhishu.support.auth.SessionJwtFixtures;
 import com.zhishu.support.auth.service.JwtService;
 import com.zhishu.support.user.entity.AppUser;
 import com.zhishu.support.user.mapper.AppUserMapper;
 import com.zhishu.support.user.mapper.RoleMapper;
 import com.zhishu.support.user.mapper.UserRoleMapper;
+import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledIf;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
-import org.testcontainers.junit.jupiter.Container;
-import org.testcontainers.junit.jupiter.Testcontainers;
+import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 import org.testcontainers.utility.DockerImageName;
 
@@ -47,26 +51,30 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.MOCK,
         properties = "spring.profiles.active=test")
 @AutoConfigureMockMvc
-@Testcontainers(disabledWithoutDocker = true)
+@EnabledIf(value = "postgresAvailable", disabledReason = "No explicit local PostgreSQL target and Docker is unavailable")
 class CurrentUserTests {
 
     private static final String JWT_SECRET = UUID.randomUUID().toString().replace("-", "")
             + UUID.randomUUID().toString().replace("-", "");
     private static final String RAW_PASSWORD = "me-test-pass-123";
 
-    @Container
     static final PostgreSQLContainer postgres = new PostgreSQLContainer(
             DockerImageName.parse("pgvector/pgvector:pg18").asCompatibleSubstituteFor("postgres"));
 
+    static boolean postgresAvailable() {
+        return PostgresTestTarget.available();
+    }
+
+    @AfterAll
+    static void stopPostgres() {
+        PostgresTestTarget.stop(postgres);
+    }
+
     @DynamicPropertySource
     static void databaseAndJwtProperties(DynamicPropertyRegistry registry) {
-        registry.add("spring.datasource.url", postgres::getJdbcUrl);
-        registry.add("spring.datasource.username", postgres::getUsername);
-        registry.add("spring.datasource.password", postgres::getPassword);
-        registry.add("spring.flyway.url", postgres::getJdbcUrl);
-        registry.add("spring.flyway.user", postgres::getUsername);
-        registry.add("spring.flyway.password", postgres::getPassword);
+        PostgresTestTarget.configure(registry, postgres);
         registry.add("app.jwt.secret", () -> JWT_SECRET);
+        registry.add("app.auth.allowed-origins", () -> "http://localhost:5173");
     }
 
     @Autowired
@@ -86,6 +94,9 @@ class CurrentUserTests {
 
     @Autowired
     private JwtService jwtService;
+
+    @Autowired
+    private JdbcTemplate jdbc;
 
     @Test
     void meReturnsCurrentUserWithRolesFromDatabase() throws Exception {
@@ -141,12 +152,14 @@ class CurrentUserTests {
         List<String> roles = List.of("CUSTOMER");
 
         // 对照组：同样的签发逻辑，未过期的令牌可以通过
-        String freshToken = jwtService.issueToken(user, roles, Instant.now().plus(5, ChronoUnit.MINUTES));
+        String freshToken = SessionJwtFixtures.issue(jdbc, jwtService, user, roles,
+                Instant.now().plus(5, ChronoUnit.MINUTES));
         mockMvc.perform(get("/api/users/me").header(HttpHeaders.AUTHORIZATION, "Bearer " + freshToken))
                 .andExpect(status().isOk());
 
         // 签名和用户都正常，仅过期时间已过，必须返回 401
-        String expiredToken = jwtService.issueToken(user, roles, Instant.now().minus(1, ChronoUnit.MINUTES));
+        String expiredToken = SessionJwtFixtures.issue(jdbc, jwtService, user, roles,
+                Instant.now().minus(1, ChronoUnit.MINUTES));
         assertProblem(mockMvc.perform(get("/api/users/me")
                         .header(HttpHeaders.AUTHORIZATION, "Bearer " + expiredToken))
                         .andReturn(), 401, "令牌无效或已过期");
@@ -230,7 +243,7 @@ class CurrentUserTests {
     void loginErrorUsesProblemDetailFormat() throws Exception {
         AppUser user = insertUser("me_login", "ENABLED");
 
-        assertProblem(mockMvc.perform(post("/api/auth/login")
+        assertProblem(mockMvc.perform(csrfPost("/api/auth/login")
                 .contentType(MediaType.APPLICATION_JSON)
                 .content("{\"username\":\"%s\",\"password\":\"wrong-password\"}".formatted(user.getUsername())))
                 .andReturn(), 401, "用户名或密码错误");
@@ -241,11 +254,14 @@ class CurrentUserTests {
      * 只改变是否设置 iss 及其值；不修改令牌文本，也不给生产签发接口增加 issuer 参数。
      * issuer 传 null 表示不写入 iss。
      */
-    private static String signToken(AppUser user, List<String> roles, String issuer) throws Exception {
+    private String signToken(AppUser user, List<String> roles, String issuer) throws Exception {
         JWTClaimsSet.Builder claims = new JWTClaimsSet.Builder()
+                .audience("zhishu-api")
                 .subject(user.getUsername())
                 .claim("uid", user.getId())
                 .claim("roles", roles)
+                .claim("sid", SessionJwtFixtures.createSession(jdbc, user).toString())
+                .claim("token_use", "access")
                 .issueTime(Date.from(Instant.now()))
                 .expirationTime(Date.from(Instant.now().plus(5, ChronoUnit.MINUTES)));
         if (issuer != null) {
@@ -259,12 +275,20 @@ class CurrentUserTests {
     }
 
     private String login(String username, String rawPassword) throws Exception {
-        MvcResult result = mockMvc.perform(post("/api/auth/login")
+        MvcResult result = mockMvc.perform(csrfPost("/api/auth/login")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"username\":\"%s\",\"password\":\"%s\"}".formatted(username, rawPassword)))
                 .andExpect(status().isOk())
                 .andReturn();
         return JsonPath.read(result.getResponse().getContentAsString(), "$.accessToken");
+    }
+
+    private MockHttpServletRequestBuilder csrfPost(String path) throws Exception {
+        MvcResult csrf = mockMvc.perform(get("/api/auth/csrf")).andExpect(status().isOk()).andReturn();
+        String token = JsonPath.read(csrf.getResponse().getContentAsString(StandardCharsets.UTF_8), "$.token");
+        return post(path).cookie(csrf.getResponse().getCookie("XSRF-TOKEN"))
+                .header("X-XSRF-TOKEN", token)
+                .header("Origin", "http://localhost:5173");
     }
 
     private static void assertProblem(MvcResult result, int expectedStatus, String expectedDetail) throws Exception {

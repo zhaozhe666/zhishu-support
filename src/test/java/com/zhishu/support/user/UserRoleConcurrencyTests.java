@@ -1,5 +1,6 @@
 package com.zhishu.support.user;
 
+import com.zhishu.support.auth.PostgresTestTarget;
 import com.zhishu.support.common.security.LoginUser;
 import com.zhishu.support.user.dto.UpdateUserRolesRequest;
 import com.zhishu.support.user.dto.UserResponse;
@@ -9,15 +10,15 @@ import com.zhishu.support.user.mapper.RoleMapper;
 import com.zhishu.support.user.mapper.UserRoleMapper;
 import com.zhishu.support.user.service.UserService;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledIf;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.dao.DataAccessException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
-import org.testcontainers.junit.jupiter.Container;
-import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 import org.testcontainers.utility.DockerImageName;
 
@@ -44,14 +45,14 @@ import static org.junit.jupiter.api.Assertions.fail;
 
 /**
  * 并发整体替换同一用户的角色：必须串行执行，最终角色只能是其中一组，不能合并。
- * 使用独立的 Testcontainers PostgreSQL，不接触开发数据库。
+ * 使用独立的 Testcontainers PostgreSQL，或通过 auth.test.* 显式指定的隔离 PostgreSQL schema。
  *
  * <p>并发时序不靠 sleep 或重复运行碰运气：第一个事务在插入新角色时被数据库触发器挡住（闸门），
  * 测试通过 pg_stat_activity 确认它已经完成删除、尚未提交，再启动第二个调用，并确认第二个调用
  * 已经阻塞（或已经结束）后才放行闸门，因此两个事务的交叉顺序是固定的。
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.NONE, properties = "spring.profiles.active=test")
-@Testcontainers(disabledWithoutDocker = true)
+@EnabledIf(value = "postgresAvailable", disabledReason = "No explicit local PostgreSQL target and Docker is unavailable")
 class UserRoleConcurrencyTests {
 
     /** 单个调用/等待条件的上限，避免测试挂死。 */
@@ -61,18 +62,21 @@ class UserRoleConcurrencyTests {
     /** 闸门触发器内部的等待上限，超时直接报错而不是无限等待。 */
     private static final int GATE_MAX_POLLS = 500;
 
-    @Container
     static final PostgreSQLContainer postgres = new PostgreSQLContainer(
             DockerImageName.parse("pgvector/pgvector:pg18").asCompatibleSubstituteFor("postgres"));
 
+    static boolean postgresAvailable() {
+        return PostgresTestTarget.available();
+    }
+
+    @AfterAll
+    static void stopPostgres() {
+        PostgresTestTarget.stop(postgres);
+    }
+
     @DynamicPropertySource
     static void databaseProperties(DynamicPropertyRegistry registry) {
-        registry.add("spring.datasource.url", postgres::getJdbcUrl);
-        registry.add("spring.datasource.username", postgres::getUsername);
-        registry.add("spring.datasource.password", postgres::getPassword);
-        registry.add("spring.flyway.url", postgres::getJdbcUrl);
-        registry.add("spring.flyway.user", postgres::getUsername);
-        registry.add("spring.flyway.password", postgres::getPassword);
+        PostgresTestTarget.configure(registry, postgres);
     }
 
     @Autowired

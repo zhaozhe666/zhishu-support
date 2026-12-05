@@ -27,7 +27,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.tuple;
 
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
-        properties = {"spring.profiles.active=test", "server.address=127.0.0.1", "app.ticket.auto-close.enabled=false"})
+        properties = {"spring.profiles.active=test", "server.address=127.0.0.1", "app.ticket.auto-close.enabled=false",
+                "app.auth.allowed-origins=http://localhost:5173"})
 @Testcontainers(disabledWithoutDocker = true)
 class TicketLifecycleHttpTests {
 
@@ -168,8 +169,20 @@ class TicketLifecycleHttpTests {
     }
 
     private String login(HttpClient client, String username, String password) throws Exception {
-        return call(client, "POST", "/api/auth/login", null, Map.of("username", username, "password", password), 200)
-                .path("accessToken").asString();
+        JsonNode csrf = call(client, "GET", "/api/auth/csrf", null, null, 200);
+        // Each actor gets an independent login; never forward another actor's refresh cookie.
+        HttpRequest request = HttpRequest.newBuilder(uri("/api/auth/login"))
+                .timeout(Duration.ofSeconds(10))
+                .header("Origin", "http://localhost:5173")
+                .header("Cookie", "XSRF-TOKEN=" + csrf.path("token").asString())
+                .header(csrf.path("headerName").asString(), csrf.path("token").asString())
+                .header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(json.writeValueAsString(
+                        Map.of("username", username, "password", password))))
+                .build();
+        var response = client.send(request, HttpResponse.BodyHandlers.ofString());
+        assertThat(response.statusCode()).as("POST /api/auth/login").isEqualTo(200);
+        return json.readTree(response.body()).path("accessToken").asString();
     }
 
     private void assertVisible(HttpClient client, String token, long id, boolean visible) throws Exception {

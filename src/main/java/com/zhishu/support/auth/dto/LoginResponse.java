@@ -10,7 +10,7 @@ public record LoginResponse(
         @Schema(description = "JWT 访问令牌")
         String accessToken,
 
-        @Schema(description = "有效期（秒）", example = "7200")
+        @Schema(description = "有效期（秒）", example = "28800")
         long expiresInSeconds
 ) {
 }

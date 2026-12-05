@@ -17,4 +17,22 @@ app:
   jwt:
     # HS256 签名密钥，至少 32 字节；填在本地 .env 文件中：JWT_SECRET=<随机长字符串>
     secret: ${JWT_SECRET:}
-    expiration-minutes: ${JWT_EXPIRATION_MINUTES:120}
+    expiration-minutes: ${JWT_EXPIRATION_MINUTES:480}
+  auth:
+    # .env.example 默认不定义此键。显式空值仍表示拒绝所有来源，不能在生产中回退到 dev 默认值。
+    allowed-origins: ${AUTH_ALLOWED_ORIGINS:http://localhost:5173,http://127.0.0.1:5173,http://localhost:5185,http://127.0.0.1:5185}
+    refresh-rate-limit:
+      source-requests: ${AUTH_REFRESH_RATE_LIMIT_SOURCE_REQUESTS:30}
+      account-requests: ${AUTH_REFRESH_RATE_LIMIT_ACCOUNT_REQUESTS:20}
+      session-requests: ${AUTH_REFRESH_RATE_LIMIT_SESSION_REQUESTS:10}
+      window: ${AUTH_REFRESH_RATE_LIMIT_WINDOW:1m}
+      max-tracked-keys: ${AUTH_REFRESH_RATE_LIMIT_MAX_TRACKED_KEYS:20000}
+    # 安全默认值为 7d / 30d；显式空值或非法值会关闭对应认证操作。
+    refresh-token:
+      lifetime: ${AUTH_REFRESH_TOKEN_LIFETIME:7d}
+    session:
+      absolute-lifetime: ${AUTH_SESSION_ABSOLUTE_LIFETIME:30d}
+      idle-lifetime: ${AUTH_SESSION_IDLE_LIFETIME:7d}
+    cookie:
+      refresh-name: zhishu_refresh_dev
+      secure: false

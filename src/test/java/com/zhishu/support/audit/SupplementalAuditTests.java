@@ -1,6 +1,7 @@
 package com.zhishu.support.audit;
 
 import com.zhishu.support.common.security.LoginUser;
+import com.zhishu.support.auth.SessionJwtFixtures;
 import com.zhishu.support.auth.service.JwtService;
 import com.zhishu.support.knowledge.embedding.KnowledgeEmbeddingClient;
 import com.zhishu.support.user.dto.UpdateUserStatusRequest;
@@ -346,7 +347,7 @@ class SupplementalAuditTests {
                 Long.class, user.getUsername(), "$2a$10$" + "a".repeat(53)));
         assertThat(jdbc.update("INSERT INTO user_role(user_id,role_id) SELECT ?,id FROM role WHERE code=?",
                 user.getId(), role)).isEqualTo(1);
-        return new Actor(new LoginUser(user.getId(), user.getUsername(), List.of(role)), jwt.issueToken(user, List.of()));
+        return new Actor(new LoginUser(user.getId(), user.getUsername(), List.of(role)), SessionJwtFixtures.issue(jdbc, jwt, user, List.of()));
     }
 
     private JsonNode call(String method, String path, Actor actor, Map<String, ?> body, int status) throws Exception {

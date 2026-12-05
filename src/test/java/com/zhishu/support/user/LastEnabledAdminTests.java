@@ -1,9 +1,13 @@
 package com.zhishu.support.user;
 
+import com.zhishu.support.auth.PostgresTestTarget;
+import com.zhishu.support.auth.SessionJwtFixtures;
 import com.zhishu.support.auth.service.JwtService;
 import com.zhishu.support.user.entity.AppUser;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledIf;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -12,8 +16,6 @@ import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
-import org.testcontainers.junit.jupiter.Container;
-import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 import org.testcontainers.utility.DockerImageName;
 import tools.jackson.databind.ObjectMapper;
@@ -33,23 +35,26 @@ import static org.assertj.core.api.Assertions.assertThat;
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = {
         "spring.profiles.active=test", "app.admin-init.enabled=false", "app.ticket.auto-close.enabled=false"
 })
-@Testcontainers(disabledWithoutDocker = true)
+@EnabledIf(value = "postgresAvailable", disabledReason = "No explicit local PostgreSQL target and Docker is unavailable")
 class LastEnabledAdminTests {
     private static final String JWT_SECRET = UUID.randomUUID() + ":" + UUID.randomUUID();
     private static final String CONFLICT_DETAIL = "必须保留至少一名启用的管理员";
 
-    @Container
     static final PostgreSQLContainer postgres = new PostgreSQLContainer(
             DockerImageName.parse("pgvector/pgvector:pg18").asCompatibleSubstituteFor("postgres"));
 
+    static boolean postgresAvailable() {
+        return PostgresTestTarget.available();
+    }
+
+    @AfterAll
+    static void stopPostgres() {
+        PostgresTestTarget.stop(postgres);
+    }
+
     @DynamicPropertySource
     static void settings(DynamicPropertyRegistry registry) {
-        registry.add("spring.datasource.url", postgres::getJdbcUrl);
-        registry.add("spring.datasource.username", postgres::getUsername);
-        registry.add("spring.datasource.password", postgres::getPassword);
-        registry.add("spring.flyway.url", postgres::getJdbcUrl);
-        registry.add("spring.flyway.user", postgres::getUsername);
-        registry.add("spring.flyway.password", postgres::getPassword);
+        PostgresTestTarget.configure(registry, postgres);
         registry.add("app.jwt.secret", () -> JWT_SECRET);
     }
 
@@ -62,8 +67,16 @@ class LastEnabledAdminTests {
 
     @BeforeEach
     void clearFixtures() {
-        // 仅清理本测试类专用的容器数据库；user_role 由外键级联清理。
+        // Only the dedicated container or explicitly selected isolated auth_ test schema is cleared.
+        if (PostgresTestTarget.localConfigured()) {
+            assertThat(jdbc.queryForObject("SELECT current_schema()", String.class))
+                    .isEqualTo(System.getProperty("auth.test.schema"));
+        }
+        jdbc.update("DELETE FROM ticket_history");
+        jdbc.update("DELETE FROM ticket_message");
+        jdbc.update("DELETE FROM ticket");
         jdbc.update("DELETE FROM audit_log");
+        // user_role, auth_session and auth_refresh_token use cascading foreign keys.
         jdbc.update("DELETE FROM app_user");
     }
 
@@ -142,6 +155,8 @@ class LastEnabledAdminTests {
         assertThat(roles(disabledAdmin)).containsExactly("CUSTOMER");
         expectOk(edit(admin, admin, "roles", "{\"roles\":[\"ADMIN\",\"AGENT\"]}"));
         assertThat(enabledAdmins()).containsExactly(admin.id());
+        // A real self-role change revokes the acting session as well.
+        admin = withNewSession(admin);
 
         var other = user("ENABLED", "ADMIN", "CUSTOMER");
         expectOk(edit(admin, other, "status", "{\"status\":\"DISABLED\"}"));
@@ -229,7 +244,14 @@ class LastEnabledAdminTests {
             assertThat(jdbc.update("INSERT INTO user_role(user_id, role_id) SELECT ?, id FROM role WHERE code = ?",
                     user.getId(), role)).isEqualTo(1);
         }
-        return new Actor(user.getId(), jwt.issueToken(user, List.of()), List.of(roles).stream().sorted().toList());
+        return new Actor(user.getId(), SessionJwtFixtures.issue(jdbc, jwt, user, List.of()), List.of(roles).stream().sorted().toList());
+    }
+
+    private Actor withNewSession(Actor actor) {
+        var user = new AppUser();
+        user.setId(actor.id());
+        user.setUsername(jdbc.queryForObject("SELECT username FROM app_user WHERE id = ?", String.class, actor.id()));
+        return new Actor(actor.id(), SessionJwtFixtures.issue(jdbc, jwt, user, List.of()), roles(actor));
     }
 
     private void expectOk(HttpRequest request) throws Exception {

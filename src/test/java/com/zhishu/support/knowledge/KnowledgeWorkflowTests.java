@@ -3,6 +3,7 @@ package com.zhishu.support.knowledge;
 import com.zhishu.support.knowledge.embedding.KnowledgeEmbeddingClient;
 import com.zhishu.support.knowledge.embedding.KnowledgeEmbeddings;
 import com.zhishu.support.knowledge.persistence.KnowledgeChunkMapper;
+import com.zhishu.support.auth.SessionJwtFixtures;
 import com.zhishu.support.auth.service.JwtService;
 import com.zhishu.support.user.entity.AppUser;
 import org.apache.pdfbox.pdmodel.PDDocument;
@@ -207,7 +208,7 @@ class KnowledgeWorkflowTests {
                                                 uploader_id, embedding_model, processing_version)
                 VALUES ('legacy.txt', 'TXT', 'legacy.txt', 10, 'READY', ?, ?, 3) RETURNING id
                 """, Long.class, owner, MODEL);
-        var v12 = Flyway.configure().dataSource(ds).defaultSchema(schema).load();
+        var v12 = Flyway.configure().dataSource(ds).defaultSchema(schema).target("12").load();
         assertThat(v12.migrate().migrationsExecuted).isOne();
         assertThat(v12.info().current().getVersion().getVersion()).isEqualTo("12");
         var row = upgrade.queryForMap("""
@@ -1232,7 +1233,7 @@ class KnowledgeWorkflowTests {
     }
 
     private String bearer(AppUser user) {
-        return "Bearer " + tokens.issueToken(user, List.of());
+        return "Bearer " + SessionJwtFixtures.issue(jdbc, tokens, user, List.of());
     }
 
     private static MockMultipartFile upload(String name, String text) {

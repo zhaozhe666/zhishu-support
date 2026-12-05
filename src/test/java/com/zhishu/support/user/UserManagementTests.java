@@ -1,5 +1,6 @@
 package com.zhishu.support.user;
 
+import com.zhishu.support.auth.PostgresTestTarget;
 import com.jayway.jsonpath.Configuration;
 import com.jayway.jsonpath.DocumentContext;
 import com.jayway.jsonpath.JsonPath;
@@ -8,7 +9,9 @@ import com.zhishu.support.user.entity.AppUser;
 import com.zhishu.support.user.mapper.AppUserMapper;
 import com.zhishu.support.user.mapper.RoleMapper;
 import com.zhishu.support.user.mapper.UserRoleMapper;
+import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledIf;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
@@ -21,8 +24,6 @@ import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 import org.springframework.test.web.servlet.request.RequestPostProcessor;
-import org.testcontainers.junit.jupiter.Container;
-import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 import org.testcontainers.utility.DockerImageName;
 
@@ -44,7 +45,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.MOCK,
         properties = "spring.profiles.active=test")
 @AutoConfigureMockMvc
-@Testcontainers(disabledWithoutDocker = true)
+@EnabledIf(value = "postgresAvailable", disabledReason = "No explicit local PostgreSQL target and Docker is unavailable")
 class UserManagementTests {
 
     // 64 个随机十六进制字符，仅存在内存和一次性容器中
@@ -56,19 +57,23 @@ class UserManagementTests {
     private static final Configuration JSONPATH_MISSING_AS_NULL = Configuration.defaultConfiguration()
             .addOptions(Option.DEFAULT_PATH_LEAF_TO_NULL);
 
-    @Container
     static final PostgreSQLContainer postgres = new PostgreSQLContainer(
             DockerImageName.parse("pgvector/pgvector:pg18").asCompatibleSubstituteFor("postgres"));
 
+    static boolean postgresAvailable() {
+        return PostgresTestTarget.available();
+    }
+
+    @AfterAll
+    static void stopPostgres() {
+        PostgresTestTarget.stop(postgres);
+    }
+
     @DynamicPropertySource
     static void databaseAndJwtProperties(DynamicPropertyRegistry registry) {
-        registry.add("spring.datasource.url", postgres::getJdbcUrl);
-        registry.add("spring.datasource.username", postgres::getUsername);
-        registry.add("spring.datasource.password", postgres::getPassword);
-        registry.add("spring.flyway.url", postgres::getJdbcUrl);
-        registry.add("spring.flyway.user", postgres::getUsername);
-        registry.add("spring.flyway.password", postgres::getPassword);
+        PostgresTestTarget.configure(registry, postgres);
         registry.add("app.jwt.secret", () -> JWT_SECRET);
+        registry.add("app.auth.allowed-origins", () -> "http://localhost:5173");
     }
 
     @Autowired
@@ -87,10 +92,10 @@ class UserManagementTests {
     private PasswordEncoder passwordEncoder;
 
     @Test
-    void setRolesReplacesPreviousRolesAndMeReflectsNewRolesWithExistingToken() throws Exception {
+    void setRolesRevokesOldSessionsAndNewLoginReflectsNewRoles() throws Exception {
         RequestPostProcessor admin = bearerAdmin();
         AppUser customer = createCustomerViaApi(admin);
-        // 客户在改角色之前登录，之后一直使用同一个令牌
+        // 客户在改角色之前登录。
         String customerToken = login(customer.getUsername(), USER_PASSWORD);
         mockMvc.perform(get("/api/users/me").header(HttpHeaders.AUTHORIZATION, "Bearer " + customerToken))
                 .andExpect(status().isOk())
@@ -107,23 +112,29 @@ class UserManagementTests {
         assertPublicFieldsOnly(result);
         assertThat(roleCodesOf(customer.getId())).containsExactly("AGENT");
 
-        // /me 返回数据库中的新角色，而不是令牌签发时的旧角色
+        // 实际角色变更撤销原会话，必须重新登录。
         mockMvc.perform(get("/api/users/me").header(HttpHeaders.AUTHORIZATION, "Bearer " + customerToken))
+                .andExpect(status().isUnauthorized());
+        String agentToken = login(customer.getUsername(), USER_PASSWORD);
+        mockMvc.perform(get("/api/users/me").header(HttpHeaders.AUTHORIZATION, "Bearer " + agentToken))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.roles").value("AGENT"));
 
         // 客服角色不能创建用户
         mockMvc.perform(post("/api/users")
-                        .with(bearer(customerToken))
+                        .with(bearer(agentToken))
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"username\":\"" + uniqueUsername("mgmt_agent_create") + "\",\"password\":\"" + USER_PASSWORD + "\"}"))
                 .andExpect(status().isForbidden());
 
-        // 再提升为管理员后，同一个旧令牌立即获得管理员权限
+        // 提升管理员同样撤销旧会话，新登录才获得管理员权限。
         mockMvc.perform(setRoles(customer.getId(), "[\"ADMIN\"]").with(admin))
                 .andExpect(status().isOk());
+        mockMvc.perform(get("/api/users/me").header(HttpHeaders.AUTHORIZATION, "Bearer " + agentToken))
+                .andExpect(status().isUnauthorized());
+        String promotedToken = login(customer.getUsername(), USER_PASSWORD);
         mockMvc.perform(post("/api/users")
-                        .with(bearer(customerToken))
+                        .with(bearer(promotedToken))
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"username\":\"" + uniqueUsername("mgmt_admin_create") + "\",\"password\":\"" + USER_PASSWORD + "\"}"))
                 .andExpect(status().isCreated());
@@ -254,6 +265,9 @@ class UserManagementTests {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.status").value("ENABLED"))
                 .andExpect(jsonPath("$.roles").value("CUSTOMER"));
+
+        mockMvc.perform(get("/api/users/me").header(HttpHeaders.AUTHORIZATION, "Bearer " + oldToken))
+                .andExpect(status().isUnauthorized());
 
         // 重新启用后可以用原密码登录，角色没有丢
         String newToken = login(user.getUsername(), USER_PASSWORD);
@@ -410,10 +424,18 @@ class UserManagementTests {
     }
 
     private MvcResult loginResult(String username, String password) throws Exception {
-        return mockMvc.perform(post("/api/auth/login")
+        return mockMvc.perform(csrfPost("/api/auth/login")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"username\":\"" + username + "\",\"password\":\"" + password + "\"}"))
                 .andReturn();
+    }
+
+    private MockHttpServletRequestBuilder csrfPost(String path) throws Exception {
+        MvcResult csrf = mockMvc.perform(get("/api/auth/csrf")).andExpect(status().isOk()).andReturn();
+        String token = JsonPath.read(csrf.getResponse().getContentAsString(StandardCharsets.UTF_8), "$.token");
+        return post(path).cookie(csrf.getResponse().getCookie("XSRF-TOKEN"))
+                .header("X-XSRF-TOKEN", token)
+                .header("Origin", "http://localhost:5173");
     }
 
     private String login(String username, String password) throws Exception {

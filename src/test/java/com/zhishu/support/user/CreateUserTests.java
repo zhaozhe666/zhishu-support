@@ -1,5 +1,6 @@
 package com.zhishu.support.user;
 
+import com.zhishu.support.auth.PostgresTestTarget;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.jayway.jsonpath.JsonPath;
 import com.zhishu.support.auth.service.JwtService;
@@ -7,7 +8,9 @@ import com.zhishu.support.user.entity.AppUser;
 import com.zhishu.support.user.mapper.AppUserMapper;
 import com.zhishu.support.user.mapper.RoleMapper;
 import com.zhishu.support.user.mapper.UserRoleMapper;
+import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledIf;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
@@ -21,8 +24,6 @@ import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 import org.springframework.test.web.servlet.request.RequestPostProcessor;
-import org.testcontainers.junit.jupiter.Container;
-import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 import org.testcontainers.utility.DockerImageName;
 
@@ -43,7 +44,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.MOCK,
         properties = "spring.profiles.active=test")
 @AutoConfigureMockMvc
-@Testcontainers(disabledWithoutDocker = true)
+@EnabledIf(value = "postgresAvailable", disabledReason = "No explicit local PostgreSQL target and Docker is unavailable")
 class CreateUserTests {
 
     // 64 个随机十六进制字符，仅存在内存和一次性容器中
@@ -53,19 +54,23 @@ class CreateUserTests {
     private static final String NEW_PASSWORD = "customer-password";
     private static final int PASSWORD_MAX_BYTES = 72;
 
-    @Container
     static final PostgreSQLContainer postgres = new PostgreSQLContainer(
             DockerImageName.parse("pgvector/pgvector:pg18").asCompatibleSubstituteFor("postgres"));
 
+    static boolean postgresAvailable() {
+        return PostgresTestTarget.available();
+    }
+
+    @AfterAll
+    static void stopPostgres() {
+        PostgresTestTarget.stop(postgres);
+    }
+
     @DynamicPropertySource
     static void databaseAndJwtProperties(DynamicPropertyRegistry registry) {
-        registry.add("spring.datasource.url", postgres::getJdbcUrl);
-        registry.add("spring.datasource.username", postgres::getUsername);
-        registry.add("spring.datasource.password", postgres::getPassword);
-        registry.add("spring.flyway.url", postgres::getJdbcUrl);
-        registry.add("spring.flyway.user", postgres::getUsername);
-        registry.add("spring.flyway.password", postgres::getPassword);
+        PostgresTestTarget.configure(registry, postgres);
         registry.add("app.jwt.secret", () -> JWT_SECRET);
+        registry.add("app.auth.allowed-origins", () -> "http://localhost:5173");
     }
 
     @Autowired
@@ -139,7 +144,7 @@ class CreateUserTests {
                 .containsExactly("CUSTOMER");
 
         // 新账号用刚设置的密码走真实登录接口
-        MvcResult loginResult = mockMvc.perform(post("/api/auth/login")
+        MvcResult loginResult = mockMvc.perform(csrfPost("/api/auth/login")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"username\":\"%s\",\"password\":\"%s\"}"
                                 .formatted(created.getUsername(), NEW_PASSWORD)))
@@ -301,12 +306,12 @@ class CreateUserTests {
         assertThat(passwordEncoder.matches(NEW_PASSWORD, created.getPasswordHash())).isFalse();
 
         // 带首尾空格的原密码可以登录，去掉空格后的密码不能
-        mockMvc.perform(post("/api/auth/login")
+        mockMvc.perform(csrfPost("/api/auth/login")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(("{\"username\":\"" + created.getUsername() + "\",\"password\":"
                                 + "\"" + paddedPassword + "\"}").getBytes(StandardCharsets.UTF_8)))
                 .andExpect(status().isOk());
-        mockMvc.perform(post("/api/auth/login")
+        mockMvc.perform(csrfPost("/api/auth/login")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"username\":\"%s\",\"password\":\"%s\"}"
                                 .formatted(created.getUsername(), NEW_PASSWORD)))
@@ -425,8 +430,16 @@ class CreateUserTests {
         return appUserMapper.selectCount(new LambdaQueryWrapper<AppUser>().eq(AppUser::getUsername, username));
     }
 
+    private MockHttpServletRequestBuilder csrfPost(String path) throws Exception {
+        MvcResult csrf = mockMvc.perform(get("/api/auth/csrf")).andExpect(status().isOk()).andReturn();
+        String token = JsonPath.read(csrf.getResponse().getContentAsString(StandardCharsets.UTF_8), "$.token");
+        return post(path).cookie(csrf.getResponse().getCookie("XSRF-TOKEN"))
+                .header("X-XSRF-TOKEN", token)
+                .header("Origin", "http://localhost:5173");
+    }
+
     private String login(AppUser user) throws Exception {
-        MvcResult result = mockMvc.perform(post("/api/auth/login")
+        MvcResult result = mockMvc.perform(csrfPost("/api/auth/login")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"username\":\"%s\",\"password\":\"%s\"}"
                                 .formatted(user.getUsername(), SETUP_PASSWORD)))

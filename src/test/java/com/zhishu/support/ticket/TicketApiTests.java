@@ -1,5 +1,6 @@
 package com.zhishu.support.ticket;
 
+import com.zhishu.support.auth.SessionJwtFixtures;
 import com.zhishu.support.auth.service.JwtService;
 import com.zhishu.support.ticket.entity.Ticket;
 import com.zhishu.support.ticket.enums.TicketCategory;
@@ -16,6 +17,7 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.web.servlet.MockMvc;
@@ -85,6 +87,8 @@ class TicketApiTests {
     private TicketMapper ticketMapper;
     @Autowired
     private JwtService jwtService;
+    @Autowired
+    private JdbcTemplate jdbc;
 
     @Test
     void customerCreatesAndReadsOwnTicketButOtherCustomerCannot() throws Exception {
@@ -427,7 +431,7 @@ class TicketApiTests {
 
     private RequestPostProcessor bearer(AppUser user) {
         // 过滤器读取数据库角色，而不是依赖 token 内的角色声明。
-        String token = jwtService.issueToken(user, List.of());
+        String token = SessionJwtFixtures.issue(jdbc, jwtService, user, List.of());
         return request -> {
             request.addHeader(HttpHeaders.AUTHORIZATION, "Bearer " + token);
             return request;

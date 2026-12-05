@@ -6,8 +6,8 @@ import secrets
 from datetime import datetime
 from pathlib import Path
 
-import requests
 from playwright.sync_api import expect, sync_playwright
+from week8_auth import login_session, logout_confirmed
 from week8_three_roles import BASE, action, agent_option, login, open_ticket, state
 from week8_reply_suggestion import button, customer_messages, preview
 
@@ -26,12 +26,7 @@ def screenshot(page, name):
 
 
 def admin_api():
-    res = requests.post(BASE + "/api/auth/login", timeout=15, json={
-        "username": os.environ["WEEK8_ADMIN_USERNAME"], "password": os.environ["WEEK8_ADMIN_PASSWORD"]})
-    res.raise_for_status()
-    client = requests.Session()
-    client.headers["Authorization"] = "Bearer " + res.json()["accessToken"]
-    return client
+    return login_session(BASE, os.environ["WEEK8_ADMIN_USERNAME"], os.environ["WEEK8_ADMIN_PASSWORD"])
 
 
 def ask(page, question, cid=None):
@@ -316,7 +311,7 @@ def identity(customer, ticket):
     uid = user.json()["id"]
     tid = ticket["id"]
     try:
-        button(customer, "退出").click()
+        logout_confirmed(customer, BASE)
         customer.goto(BASE + f"/tickets/{tid}")
         with customer.expect_response(BASE + f"/api/tickets/{tid}") as denied, customer.expect_response(BASE + f"/api/tickets/{tid}/messages") as msgs:
             assert sign_in(customer, username, password)["roles"] == ["CUSTOMER"]
@@ -328,13 +323,13 @@ def identity(customer, ticket):
         expect(customer.locator(".turn")).to_have_count(0)
         expect(customer.locator("#question")).to_be_empty()
         assert client.put(BASE + f"/api/users/{uid}/roles", json={"roles": ["CUSTOMER", "AGENT"]}, timeout=15).status_code == 200
-        button(customer, "退出").click()
+        logout_confirmed(customer, BASE)
         assert set(sign_in(customer, username, password)["roles"]) == {"CUSTOMER", "AGENT"}
         links = customer.get_by_role("navigation").get_by_role("link")
         expect(links).to_have_text(["在线客服", "我的工单", "我的待办"])
         nav(customer, "我的待办")
         expect(customer.get_by_role("heading", name="我的待办")).to_be_visible()
-        button(customer, "退出").click()
+        logout_confirmed(customer, BASE)
         print("other customer GET detail/messages 404; no stale content; multi-role navigation and logout passed", flush=True)
     finally:
         assert client.put(BASE + f"/api/users/{uid}/status", json={"status": "DISABLED"}, timeout=15).status_code == 200

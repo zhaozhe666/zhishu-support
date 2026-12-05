@@ -10,6 +10,7 @@ import tools.jackson.databind.ObjectMapper;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 
 /**
  * 审计服务
@@ -18,7 +19,9 @@ import java.util.Set;
 public class AuditService {
 
     private static final Map<AuditAction, Set<String>> ALLOWED_FIELDS = Map.ofEntries(
-            Map.entry(AuditAction.LOGIN, Set.of("reason")),
+            Map.entry(AuditAction.LOGIN, Set.of("reason", "sessionId")),
+            Map.entry(AuditAction.REFRESH_SESSION, Set.of("sessionId", "reason")),
+            Map.entry(AuditAction.LOGOUT_SESSION, Set.of("sessionId", "reason")),
             Map.entry(AuditAction.UPLOAD_DOCUMENT, Set.of("fileType", "sizeBytes", "chunkCount", "status", "trigger")),
             Map.entry(AuditAction.ASSIGN_TICKET, Set.of("ticketNo", "assigneeId", "fromStatus", "toStatus")),
             Map.entry(AuditAction.REPLY_TICKET, Set.of("ticketNo", "messageId", "suggestionId")),
@@ -48,6 +51,25 @@ public class AuditService {
     @Transactional(propagation = Propagation.REQUIRES_NEW)
     public void logLoginSuccess(long userId) {
         log(userId, AuditAction.LOGIN, AuditTargetType.USER, userId, AuditOutcome.SUCCESS, Map.of());
+    }
+
+    @Transactional(propagation = Propagation.REQUIRES_NEW)
+    public void logLoginSuccess(long userId, UUID sessionId) {
+        log(userId, AuditAction.LOGIN, AuditTargetType.USER, userId, AuditOutcome.SUCCESS,
+                Map.of("sessionId", sessionId.toString()));
+    }
+
+    @Transactional(propagation = Propagation.REQUIRES_NEW)
+    public void logAuthSessionEvent(Long userId, AuditAction action, UUID sessionId,
+                                    AuditOutcome outcome, String reason) {
+        Map<String, Object> detail = new java.util.LinkedHashMap<>();
+        if (sessionId != null) {
+            detail.put("sessionId", sessionId.toString());
+        }
+        if (reason != null) {
+            detail.put("reason", reason);
+        }
+        log(userId, action, AuditTargetType.USER, userId, outcome, detail);
     }
 
     /**

@@ -1,5 +1,6 @@
 package com.zhishu.support.assistant;
 
+import com.zhishu.support.auth.SessionJwtFixtures;
 import com.zhishu.support.auth.service.JwtService;
 import com.zhishu.support.common.chat.ChatCompletionsClient;
 import com.zhishu.support.knowledge.KnowledgeRetrievalService;
@@ -214,7 +215,7 @@ class CustomerAssistantGatewayManualIT {
         user.setId(jdbc.queryForObject("INSERT INTO app_user(username,password_hash) VALUES (?,?) RETURNING id",
                 Long.class, user.getUsername(), "x".repeat(60)));
         jdbc.update("INSERT INTO user_role(user_id,role_id) SELECT ?, id FROM role WHERE code=?", user.getId(), role);
-        return tokens.issueToken(user, List.of());
+        return SessionJwtFixtures.issue(jdbc, tokens, user, List.of());
     }
 
     private record Probe(String name, String question, String expected) {

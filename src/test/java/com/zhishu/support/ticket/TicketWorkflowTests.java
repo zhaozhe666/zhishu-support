@@ -1,6 +1,7 @@
 package com.zhishu.support.ticket;
 
 import com.zhishu.support.common.security.LoginUser;
+import com.zhishu.support.auth.SessionJwtFixtures;
 import com.zhishu.support.auth.service.JwtService;
 import com.zhishu.support.ticket.dto.CreateTicketRequest;
 import com.zhishu.support.ticket.entity.Ticket;
@@ -953,7 +954,7 @@ class TicketWorkflowTests {
     }
 
     private RequestPostProcessor bearer(AppUser user) {
-        String token = jwtService.issueToken(user, List.of());
+        String token = SessionJwtFixtures.issue(jdbc, jwtService, user, List.of());
         return request -> {
             request.addHeader(HttpHeaders.AUTHORIZATION, "Bearer " + token);
             return request;

@@ -1,5 +1,6 @@
 package com.zhishu.support.user;
 
+import com.zhishu.support.auth.PostgresTestTarget;
 import com.zhishu.support.user.entity.AppUser;
 import com.zhishu.support.user.entity.Role;
 import com.zhishu.support.user.mapper.AppUserMapper;
@@ -8,14 +9,14 @@ import com.zhishu.support.user.mapper.UserRoleMapper;
 import org.flywaydb.core.Flyway;
 import org.flywaydb.core.api.MigrationInfo;
 import org.flywaydb.core.api.MigrationVersion;
+import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledIf;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
-import org.testcontainers.junit.jupiter.Container;
-import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 import org.testcontainers.utility.DockerImageName;
 
@@ -26,21 +27,24 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.NONE, properties = "spring.profiles.active=test")
-@Testcontainers(disabledWithoutDocker = true)
+@EnabledIf(value = "postgresAvailable", disabledReason = "No explicit local PostgreSQL target and Docker is unavailable")
 class UserRoleMapperTests {
 
-    @Container
     static final PostgreSQLContainer postgres = new PostgreSQLContainer(
             DockerImageName.parse("pgvector/pgvector:pg18").asCompatibleSubstituteFor("postgres"));
 
+    static boolean postgresAvailable() {
+        return PostgresTestTarget.available();
+    }
+
+    @AfterAll
+    static void stopPostgres() {
+        PostgresTestTarget.stop(postgres);
+    }
+
     @DynamicPropertySource
     static void databaseProperties(DynamicPropertyRegistry registry) {
-        registry.add("spring.datasource.url", postgres::getJdbcUrl);
-        registry.add("spring.datasource.username", postgres::getUsername);
-        registry.add("spring.datasource.password", postgres::getPassword);
-        registry.add("spring.flyway.url", postgres::getJdbcUrl);
-        registry.add("spring.flyway.user", postgres::getUsername);
-        registry.add("spring.flyway.password", postgres::getPassword);
+        PostgresTestTarget.configure(registry, postgres);
     }
 
     @Autowired
@@ -57,13 +61,21 @@ class UserRoleMapperTests {
 
     @Test
     void flywaySeedsBuiltInRoles() {
-        assertThat(flyway.info().applied())
-                .extracting(MigrationInfo::getVersion)
-                .contains(MigrationVersion.fromVersion("2"));
+        Flyway seedMigrations = PostgresTestTarget.localConfigured()
+                ? PostgresTestTarget.createBuiltInRolesMigrationProbe() : flyway;
+        try {
+            assertThat(seedMigrations.info().applied())
+                    .extracting(MigrationInfo::getVersion)
+                    .contains(MigrationVersion.fromVersion("2"));
 
-        assertThat(roleMapper.findByCode("CUSTOMER")).extracting(Role::getName).isEqualTo("客户");
-        assertThat(roleMapper.findByCode("AGENT")).extracting(Role::getName).isEqualTo("客服");
-        assertThat(roleMapper.findByCode("ADMIN")).extracting(Role::getName).isEqualTo("管理员");
+            assertThat(roleMapper.findByCode("CUSTOMER")).extracting(Role::getName).isEqualTo("客户");
+            assertThat(roleMapper.findByCode("AGENT")).extracting(Role::getName).isEqualTo("客服");
+            assertThat(roleMapper.findByCode("ADMIN")).extracting(Role::getName).isEqualTo("管理员");
+        } finally {
+            if (seedMigrations != flyway) {
+                seedMigrations.clean();
+            }
+        }
     }
 
     @Test

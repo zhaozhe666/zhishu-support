@@ -30,12 +30,24 @@ public class ProblemDetailWriter {
                        HttpServletResponse response,
                        HttpStatus status,
                        String detail) throws IOException {
+        write(request, response, status, status == HttpStatus.UNAUTHORIZED
+                ? "AUTHENTICATION_REQUIRED" : "REQUEST_REJECTED", detail);
+    }
+
+    public void write(HttpServletRequest request,
+                      HttpServletResponse response,
+                      HttpStatus status,
+                      String errorCode,
+                      String detail) throws IOException {
         ProblemDetail problemDetail = ProblemDetail.forStatusAndDetail(status, detail);
         problemDetail.setTitle(status.getReasonPhrase());
         problemDetail.setInstance(URI.create(request.getRequestURI()));
+        problemDetail.setProperty("code", errorCode);
         response.setStatus(status.value());
         response.setCharacterEncoding(StandardCharsets.UTF_8.name());
         response.setContentType(MediaType.APPLICATION_PROBLEM_JSON_VALUE);
+        response.setHeader(HttpHeaders.CACHE_CONTROL, "no-store");
+        response.setHeader(HttpHeaders.PRAGMA, "no-cache");
         if (status == HttpStatus.UNAUTHORIZED) {
             response.setHeader(HttpHeaders.WWW_AUTHENTICATE, "Bearer");
         }

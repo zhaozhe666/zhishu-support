@@ -3,6 +3,7 @@ package com.zhishu.support.user.service;
 import com.zhishu.support.audit.AuditAction;
 import com.zhishu.support.audit.AuditService;
 import com.zhishu.support.audit.AuditTargetType;
+import com.zhishu.support.auth.persistence.AuthSessionPersistence;
 import com.zhishu.support.common.security.LoginUser;
 import com.zhishu.support.user.dto.AssignableAgent;
 import com.zhishu.support.user.dto.CreateUserRequest;
@@ -42,17 +43,20 @@ public class UserService {
     private final UserRoleMapper userRoleMapper;
     private final PasswordEncoder passwordEncoder;
     private final AuditService auditService;
+    private final AuthSessionPersistence authSessions;
 
     public UserService(AppUserMapper appUserMapper,
                        RoleMapper roleMapper,
                        UserRoleMapper userRoleMapper,
                        PasswordEncoder passwordEncoder,
-                       AuditService auditService) {
+                       AuditService auditService,
+                       AuthSessionPersistence authSessions) {
         this.appUserMapper = appUserMapper;
         this.roleMapper = roleMapper;
         this.userRoleMapper = userRoleMapper;
         this.passwordEncoder = passwordEncoder;
         this.auditService = auditService;
+        this.authSessions = authSessions;
     }
 
     public List<AssignableAgent> listAssignableAgents() {
@@ -140,6 +144,7 @@ public class UserService {
         }
         var saved = toUserResponse(user);
         if (!previousRoles.equals(Set.copyOf(saved.roles()))) {
+            authSessions.revokeUserSessions(userId, "USER_ROLES_CHANGED");
             auditService.logSuccessInTransaction(admin.userId(), AuditAction.CHANGE_USER_ROLES, AuditTargetType.USER,
                     userId, Map.of("fromRoles", before.roles(), "toRoles", saved.roles()));
         }
@@ -166,6 +171,9 @@ public class UserService {
 
         var saved = toUserResponse(appUserMapper.selectById(userId));
         if (!before.status().equals(saved.status())) {
+            if (STATUS_ENABLED.equals(before.status()) && "DISABLED".equals(saved.status())) {
+                authSessions.revokeUserSessions(userId, "USER_DISABLED");
+            }
             auditService.logSuccessInTransaction(admin.userId(), AuditAction.CHANGE_USER_STATUS, AuditTargetType.USER,
                     userId, Map.of("fromStatus", before.status(), "toStatus", saved.status()));
         }

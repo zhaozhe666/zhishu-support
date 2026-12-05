@@ -2,8 +2,8 @@
 import os
 import secrets
 
-import requests
 from playwright.sync_api import expect, sync_playwright
+from week8_auth import login_session, logout_confirmed
 from week8_final import BASE, DOCS, LIST, INTERNAL, QUESTION, admin_api, nav, sign_in
 from week8_reply_suggestion import button, generate, preview
 from week8_three_roles import action, agent_option, login, open_ticket, state
@@ -17,13 +17,12 @@ def set_roles(admin, uid, roles):
 
 
 def create_ticket(name, password, title, description):
-    res = requests.post(BASE + "/api/auth/login", json={"username": name, "password": password}, timeout=15)
-    res.raise_for_status()
-    res = requests.post(BASE + "/api/tickets", headers={"Authorization": "Bearer " + res.json()["accessToken"]},
-                        json={"product": "第八周验收", "title": title, "description": description,
-                              "category": "USAGE_QUESTION", "priority": "MEDIUM"}, timeout=15)
-    assert res.status_code == 201
-    return res.json()
+    with login_session(BASE, name, password) as client:
+        res = client.post(BASE + "/api/tickets",
+                          json={"product": "第八周验收", "title": title, "description": description,
+                                "category": "USAGE_QUESTION", "priority": "MEDIUM"}, timeout=15)
+        assert res.status_code == 201
+        return res.json()
 
 
 def revocation(browser, admin, uid, name, password):
@@ -62,31 +61,28 @@ def revocation(browser, admin, uid, name, password):
                     {"name": file_name, "mimeType": "text/plain", "buffer": content})
             endpoint = {"刷新列表": LIST, "上传": DOCS}.get(operation, visibility)
             set_roles(admin, uid, ["CUSTOMER"])
-            held = []
-            page.route(ME, lambda r: held.append(r), times=1)
+            requests = []
+            page.on("request", lambda request: requests.append((request.method, request.url)))
             control = button(row if operation == "撤回" else page, operation)
-            with page.expect_request(ME), page.expect_response(endpoint) as denied:
+            with page.expect_response(endpoint) as denied:
                 control.click()
-            assert denied.value.status == 403
+            assert denied.value.status == 401 and denied.value.json()["code"] == "SESSION_REVOKED"
+            expect(page).to_have_url(BASE + "/login")
+            expect(page.get_by_label("用户名", exact=True)).to_be_visible()
+            expect(page.get_by_role("alert")).to_contain_text("重新登录")
             expect(page.get_by_text(file_name, exact=True)).to_have_count(0)
             expect(page.locator("tbody tr")).to_have_count(0)
             expect(button(page, "确认发布")).to_have_count(0)
             expect(button(page, "查看已有记录")).to_have_count(0)
-            assert not page.locator("input[type=file]").input_value()
-            if operation == "上传":
-                held[0].abort("internetdisconnected")
-                expect(page).to_have_url(BASE + "/login")
-                expect(page.get_by_role("alert")).to_contain_text("重新登录")
-                page.go_back()
-            else:
-                with page.expect_response(ME) as me:
-                    held[0].continue_()
-                assert me.value.status == 200 and me.value.json()["roles"] == ["CUSTOMER"]
-                expect(page).to_have_url(BASE + "/assistant")
+            expect(page.locator("input[type=file]")).to_have_count(0)
+            assert sum(url == endpoint for _, url in requests) == 1
+            assert not any(url in (ME, BASE + "/api/auth/refresh") for _, url in requests)
+            assert sign_in(page, name, password)["roles"] == ["CUSTOMER"]
+            expect(page).to_have_url(BASE + "/assistant")
             expect(page.get_by_role("link", name="知识文档")).to_have_count(0)
             expect(page.get_by_role("link", name="工单管理")).to_have_count(0)
             expect(page.get_by_text(file_name, exact=True)).to_have_count(0)
-            print(operation, "real 403; cleared before /me;", "simulated /me failure" if operation == "上传" else "real /me 200", flush=True)
+            print(operation, "real 401 SESSION_REVOKED; cleared; no replay/refresh; fresh password login CUSTOMER", flush=True)
             page.close()
     finally:
         assert admin.put(visibility, json={"published": False}, timeout=15).ok
@@ -108,11 +104,14 @@ def role_views(browser, admin, uid, name, password):
     button(page, "取消").click()
     # Make this ticket's creator eligible for assignment before selecting them.
     set_roles(admin, uid, ["ADMIN", "CUSTOMER", "AGENT"])
+    logout_confirmed(page, BASE)
+    assert set(sign_in(page, name, password)["roles"]) == {"ADMIN", "CUSTOMER", "AGENT"}
+    open_ticket(page, "工单管理", number)
     button(page, "指派").click()
     agent_option(page, uid).check()
     assert action(page, tid, "确认指派", "assign", {"assigneeId": uid})["status"] == "PENDING"
     expect(button(page, "开始处理")).to_have_count(0)
-    button(page, "退出").click()
+    logout_confirmed(page, BASE)
     set_roles(admin, uid, ["AGENT", "CUSTOMER"])
     assert set(sign_in(page, name, password)["roles"]) == {"AGENT", "CUSTOMER"}
     open_ticket(page, "我的工单", number)

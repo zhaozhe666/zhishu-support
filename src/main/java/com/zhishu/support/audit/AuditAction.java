@@ -17,7 +17,9 @@ public enum AuditAction {
     CHANGE_USER_ROLES("CHANGE_USER_ROLES"),              // 修改用户角色集合
     CHANGE_USER_STATUS("CHANGE_USER_STATUS"),            // 启停账号
     CHANGE_DOCUMENT_STATUS("CHANGE_DOCUMENT_STATUS"),   // 启停知识文档
-    CHANGE_DOCUMENT_VISIBILITY("CHANGE_DOCUMENT_VISIBILITY"); // 发布或撤回客户可见知识
+    CHANGE_DOCUMENT_VISIBILITY("CHANGE_DOCUMENT_VISIBILITY"), // 发布或撤回客户可见知识
+    REFRESH_SESSION("REFRESH_SESSION"),                  // 刷新当前登录会话
+    LOGOUT_SESSION("LOGOUT_SESSION");                    // 退出当前登录会话
 
     private final String code;
 

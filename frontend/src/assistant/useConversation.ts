@@ -1,5 +1,5 @@
 import { onBeforeUnmount, ref } from 'vue'
-import { ApiError, request } from '../api'
+import { ApiError } from '../api'
 import { authenticatedRequest, session } from '../auth'
 import { selectedTurn } from './selection'
 
@@ -125,12 +125,7 @@ export function useConversation() {
 
   onBeforeUnmount(() => {
     clearInterval(timer)
-    // 退出时本地状态立即销毁。对已取得 ID 的会话，同时通知服务端释放。
-    if (id.value && !expired.value && !session.value) {
-      void request(conversations + '/' + encodeURIComponent(id.value), {
-        method: 'DELETE', keepalive: true,
-      }, owner.token).catch(() => {})
-    }
+    // 身份已清除后不再用旧令牌发送业务请求；服务端短期对话按既有 TTL 回收。
   })
 
   return { turns, draft, id, busy, expired, waitSeconds, endError, send, end, selectTurn, restart: () => reset(true) }

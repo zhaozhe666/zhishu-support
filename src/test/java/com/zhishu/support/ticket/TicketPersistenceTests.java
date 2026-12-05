@@ -98,8 +98,8 @@ class TicketPersistenceTests {
     private TicketHistoryMapper historyMapper;
 
     @Test
-    void emptyDatabaseMigratesThroughV12() {
-        assertAppliedVersions(flyway, "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12");
+    void emptyDatabaseMigratesThroughV13() {
+        assertAppliedVersions(flyway, "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13");
         assertTicketTables(jdbc);
         assertThat(jdbc.queryForObject("""
                 SELECT character_maximum_length FROM information_schema.columns

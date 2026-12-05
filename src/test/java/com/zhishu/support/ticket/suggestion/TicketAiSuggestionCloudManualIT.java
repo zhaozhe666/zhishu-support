@@ -1,5 +1,6 @@
 package com.zhishu.support.ticket.suggestion;
 
+import com.zhishu.support.auth.SessionJwtFixtures;
 import com.zhishu.support.auth.service.JwtService;
 import com.zhishu.support.user.entity.AppUser;
 import org.junit.jupiter.api.Test;
@@ -137,7 +138,7 @@ class TicketAiSuggestionCloudManualIT {
         AppUser user = new AppUser();
         user.setId(id);
         user.setUsername(username);
-        return new Actor(id, jwt.issueToken(user, List.of()));
+        return new Actor(id, SessionJwtFixtures.issue(jdbc, jwt, user, List.of()));
     }
 
     private record Actor(long id, String token) {}

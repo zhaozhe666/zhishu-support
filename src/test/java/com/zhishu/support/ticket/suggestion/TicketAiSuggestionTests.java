@@ -1,5 +1,6 @@
 package com.zhishu.support.ticket.suggestion;
 
+import com.zhishu.support.auth.SessionJwtFixtures;
 import com.zhishu.support.auth.service.JwtService;
 import com.zhishu.support.knowledge.embedding.KnowledgeEmbeddingClient;
 import com.zhishu.support.user.entity.AppUser;
@@ -489,7 +490,7 @@ class TicketAiSuggestionTests {
         var user = new AppUser();
         user.setId(id);
         user.setUsername(name);
-        return new Actor(id, "Bearer " + jwt.issueToken(user, List.of()));
+        return new Actor(id, "Bearer " + SessionJwtFixtures.issue(jdbc, jwt, user, List.of()));
     }
 
     private String ticketNumber() {

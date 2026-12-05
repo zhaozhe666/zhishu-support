@@ -1,5 +1,6 @@
 package com.zhishu.support.audit;
 
+import com.zhishu.support.auth.SessionJwtFixtures;
 import com.zhishu.support.auth.service.JwtService;
 import com.zhishu.support.user.entity.AppUser;
 import com.zhishu.support.user.mapper.AppUserMapper;
@@ -53,6 +54,7 @@ class AuditServiceTests {
         registry.add("spring.flyway.user", postgres::getUsername);
         registry.add("spring.flyway.password", postgres::getPassword);
         registry.add("app.jwt.secret", () -> JWT_SECRET);
+        registry.add("app.auth.allowed-origins", () -> "http://localhost:5173");
     }
 
     @LocalServerPort private int port;
@@ -110,7 +112,9 @@ class AuditServiceTests {
         assertThat(known.at("/items/0/outcome").asText()).isEqualTo("FAILURE");
         assertThat(known.at("/items/0/detail")).isEqualTo(json.readTree("{\"reason\":\"invalid_credentials\"}"));
         assertThat(known.at("/items/1/outcome").asText()).isEqualTo("SUCCESS");
-        assertThat(known.at("/items/1/detail")).isEqualTo(json.readTree("{}"));
+        var successDetail = known.at("/items/1/detail");
+        assertThat(successDetail.propertyNames()).containsExactly("sessionId");
+        assertThat(successDetail.path("sessionId").asText()).isEqualTo(jwt.parseToken(issued).sessionId().toString());
         var disabledLog = query(PATH + "?action=LOGIN&actorId=" + disabled.getId(), adminToken).at("/items/0");
         assertThat(disabledLog.path("outcome").asText()).isEqualTo("FAILURE");
         assertThat(disabledLog.path("detail")).isEqualTo(json.readTree("{\"reason\":\"account_disabled\"}"));
@@ -245,7 +249,7 @@ class AuditServiceTests {
     }
 
     private String token(AppUser user) {
-        return jwt.issueToken(user, List.of());
+        return SessionJwtFixtures.issue(jdbc, jwt, user, List.of());
     }
 
     private void assertUnauthorized(HttpResponse<String> response, String detail) {
@@ -280,7 +284,18 @@ class AuditServiceTests {
     }
 
     private HttpResponse<String> login(String username, String password) throws Exception {
+        var csrf = http.send(HttpRequest.newBuilder(uri("/api/auth/csrf")).GET().build(),
+                HttpResponse.BodyHandlers.ofString());
+        assertThat(csrf.statusCode()).isEqualTo(200);
+        String csrfToken = json.readTree(csrf.body()).path("token").asText();
+        String csrfCookie = csrf.headers().allValues("Set-Cookie").stream()
+                .filter(value -> value.startsWith("XSRF-TOKEN="))
+                .map(value -> value.substring(0, value.indexOf(';')))
+                .findFirst().orElseThrow();
         var request = HttpRequest.newBuilder(uri("/api/auth/login")).header("Content-Type", "application/json")
+                .header("Cookie", csrfCookie)
+                .header("X-XSRF-TOKEN", csrfToken)
+                .header("Origin", "http://localhost:5173")
                 .POST(HttpRequest.BodyPublishers.ofString(json.writeValueAsString(Map.of("username", username,
                         "password", password))));
         return http.send(request.build(), HttpResponse.BodyHandlers.ofString());

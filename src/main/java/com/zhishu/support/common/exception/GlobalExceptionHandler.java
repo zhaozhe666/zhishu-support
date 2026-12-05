@@ -1,5 +1,7 @@
 package com.zhishu.support.common.exception;
 
+import com.zhishu.support.auth.exception.AuthException;
+import com.zhishu.support.auth.exception.AuthRateLimitException;
 import jakarta.servlet.http.HttpServletRequest;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -33,6 +35,17 @@ import java.util.stream.Collectors;
 public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
 
     private static final Logger log = LoggerFactory.getLogger(GlobalExceptionHandler.class);
+
+    @ExceptionHandler(AuthException.class)
+    public ResponseEntity<Object> handleAuthException(AuthException ex, WebRequest request) {
+        ProblemDetail problem = ProblemDetail.forStatusAndDetail(ex.status(), ex.getMessage());
+        problem.setProperty("code", ex.errorCode());
+        HttpHeaders headers = new HttpHeaders();
+        if (ex instanceof AuthRateLimitException rateLimit) {
+            headers.set(HttpHeaders.RETRY_AFTER, Long.toString(rateLimit.retryAfterSeconds()));
+        }
+        return handleExceptionInternal(ex, problem, headers, ex.status(), request);
+    }
 
     @Override
     protected ResponseEntity<Object> handleMethodArgumentNotValid(MethodArgumentNotValidException ex,
@@ -90,6 +103,11 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
         }
         // 父类传入的 headers 可能是只读的（如 ResponseStatusException.getHeaders()），写入前转为可写副本
         HttpHeaders responseHeaders = HttpHeaders.copyOf(headers);
+        if (request instanceof ServletWebRequest servletWebRequest
+                && servletWebRequest.getRequest().getRequestURI().startsWith("/api/auth/")) {
+            responseHeaders.setCacheControl("no-store");
+            responseHeaders.setPragma("no-cache");
+        }
         if (statusCode.value() == HttpStatus.UNAUTHORIZED.value()) {
             responseHeaders.set(HttpHeaders.WWW_AUTHENTICATE, "Bearer");
         }
@@ -101,6 +119,15 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
 
     @ExceptionHandler(Exception.class)
     public ResponseEntity<Object> handleUnexpected(Exception ex, WebRequest request) {
+        if (request instanceof ServletWebRequest servletWebRequest
+                && servletWebRequest.getRequest().getRequestURI().startsWith("/api/auth/")) {
+            log.warn("认证请求内部失败，异常类型={}", ex.getClass().getSimpleName());
+            ProblemDetail problem = ProblemDetail.forStatusAndDetail(HttpStatus.SERVICE_UNAVAILABLE,
+                    "认证服务暂不可用，请稍后重试");
+            problem.setProperty("code", "AUTH_TEMPORARY_FAILURE");
+            return handleExceptionInternal(ex, problem, new HttpHeaders(),
+                    HttpStatus.SERVICE_UNAVAILABLE, request);
+        }
         log.error("未处理的服务器异常", ex);
         return handleExceptionInternal(ex, null, new HttpHeaders(), HttpStatus.INTERNAL_SERVER_ERROR, request);
     }

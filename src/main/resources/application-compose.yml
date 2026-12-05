@@ -11,4 +11,21 @@ app:
     password: ${ADMIN_INIT_PASSWORD:}
   jwt:
     secret: ${JWT_SECRET}
-    expiration-minutes: ${JWT_EXPIRATION_MINUTES:120}
+    expiration-minutes: ${JWT_EXPIRATION_MINUTES:480}
+  auth:
+    allowed-origins: ${AUTH_ALLOWED_ORIGINS:}
+    refresh-rate-limit:
+      source-requests: ${AUTH_REFRESH_RATE_LIMIT_SOURCE_REQUESTS:30}
+      account-requests: ${AUTH_REFRESH_RATE_LIMIT_ACCOUNT_REQUESTS:20}
+      session-requests: ${AUTH_REFRESH_RATE_LIMIT_SESSION_REQUESTS:10}
+      window: ${AUTH_REFRESH_RATE_LIMIT_WINDOW:1m}
+      max-tracked-keys: ${AUTH_REFRESH_RATE_LIMIT_MAX_TRACKED_KEYS:20000}
+    # 安全默认值为 7d / 30d；部署可显式覆盖，空值或非法值会 fail closed。
+    refresh-token:
+      lifetime: ${AUTH_REFRESH_TOKEN_LIFETIME:7d}
+    session:
+      absolute-lifetime: ${AUTH_SESSION_ABSOLUTE_LIFETIME:30d}
+      idle-lifetime: ${AUTH_SESSION_IDLE_LIFETIME:7d}
+    cookie:
+      refresh-name: __Host-zhishu_refresh
+      secure: true

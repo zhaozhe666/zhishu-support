@@ -1,6 +1,7 @@
 package com.zhishu.support.audit;
 
 import com.zhishu.support.common.security.LoginUser;
+import com.zhishu.support.auth.SessionJwtFixtures;
 import com.zhishu.support.auth.service.JwtService;
 import com.zhishu.support.knowledge.embedding.KnowledgeEmbeddingClient;
 import com.zhishu.support.ticket.mapper.TicketMapper;
@@ -317,7 +318,7 @@ class AuditIntegrationTests {
         user.setStatus("ENABLED");
         users.insert(user);
         roles.bindRole(user.getId(), roleLookup.findByCode(role).getId());
-        return new Actor(user.getId(), user.getUsername(), "Bearer " + jwt.issueToken(user, List.of()));
+        return new Actor(user.getId(), user.getUsername(), "Bearer " + SessionJwtFixtures.issue(jdbc, jwt, user, List.of()));
     }
 
     private static float[] unitVector() {
