@@ -51,11 +51,12 @@ class CustomerAssistantService {
     private final CustomerAssistantProperties config;
     private final CustomerAssistantAdmission admission;
     private final CustomerConversationStore conversations;
+    private final CustomerAssistantMetrics metrics;
 
     CustomerAssistantService(KnowledgeRetrievalService retrieval, KnowledgeEmbeddings embeddings,
                              KnowledgeDocumentMapper documents, CustomerKnowledgeQuery customerQuery, ChatCompletionsClient chat,
                              CustomerModelReply decoder, CustomerAssistantProperties config, CustomerAssistantAdmission admission,
-                             CustomerConversationStore conversations) {
+                             CustomerConversationStore conversations, CustomerAssistantMetrics metrics) {
         this.retrieval = retrieval;
         this.embeddings = embeddings;
         this.documents = documents;
@@ -65,6 +66,7 @@ class CustomerAssistantService {
         this.config = config;
         this.admission = admission;
         this.conversations = conversations;
+        this.metrics = metrics;
     }
 
     // 等待 Embedding/Chat 时不持有事务；最后的 SELECT 不能复用召回时的快照。
@@ -97,6 +99,8 @@ class CustomerAssistantService {
                 exchange = conversationExchange(accountId, conversationId, cleanQuestion, usage);
             } else {
                 try (var permit = admission.acquire(accountId)) {
+                    metrics.accepted();
+                    usage.admitted = true;
                     exchange = new Exchange(answer(new CustomerConversationContext(cleanQuestion, null), newBudget(), usage, SYSTEM), null);
                 }
             }
@@ -106,6 +110,7 @@ class CustomerAssistantService {
             result = "HTTP_" + failure.getStatusCode().value();
             throw failure;
         } finally {
+            metrics.complete(result, System.nanoTime() - started, usage.admitted);
             log.info("客户问答 result={} elapsedMs={} embeddingAttempts={} chatAttempts={}", result,
                     TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started), usage.embedding, usage.chat);
         }
@@ -114,6 +119,8 @@ class CustomerAssistantService {
     private Exchange conversationExchange(long accountId, UUID conversationId, String question, ModelUsage usage) {
         var turn = conversations.begin(accountId, conversationId, () -> admission.acquire(accountId));
         try (var permit = turn.permit()) {
+            metrics.accepted();
+            usage.admitted = true;
             CustomerAnswer answer;
             try {
                 var budget = newBudget();
@@ -200,6 +207,7 @@ class CustomerAssistantService {
     }
 
     private static final class ModelUsage {
+        boolean admitted;
         int embedding;
         int chat;
     }

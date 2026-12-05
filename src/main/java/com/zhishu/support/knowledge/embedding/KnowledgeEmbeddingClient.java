@@ -13,4 +13,8 @@ public interface KnowledgeEmbeddingClient {
     default List<float[]> embedForCustomer(String model, List<String> inputs, Duration timeout) {
         return embed(model, inputs, timeout);
     }
+
+    /** 在读取查询缓存前复核模型可用性；真实传输不得因缓存命中绕过缺失凭据。 */
+    default void requireCustomerAvailable() {
+    }
 }

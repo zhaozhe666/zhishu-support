@@ -26,9 +26,21 @@ public final class ModelHttpExchange {
     /** 等待完整响应体；超时或中断时取消的是 HTTP exchange，而非外层业务任务。 */
     public static HttpResponse<String> await(HttpClient client, HttpRequest request, Duration timeout)
             throws TimeoutException, InterruptedException, ExecutionException {
+        return await(client, request, timeout, () -> {});
+    }
+
+    /** onSent 不包含文本、凭据或标签，只用于真实传输边界的有界计数。 */
+    public static HttpResponse<String> await(HttpClient client, HttpRequest request, Duration timeout, Runnable onSent)
+            throws TimeoutException, InterruptedException, ExecutionException {
+        if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
+        if (timeout.toNanos() < 1_000_000L) throw new TimeoutException();
+        long deadline = System.nanoTime() + timeout.toNanos();
         var pending = client.sendAsync(request, response -> new BoundedBody());
+        onSent.run();
         try {
-            return pending.get(timeout.toNanos(), TimeUnit.NANOSECONDS);
+            long nanos = deadline - System.nanoTime();
+            if (nanos <= 0) throw new TimeoutException();
+            return pending.get(nanos, TimeUnit.NANOSECONDS);
         } catch (TimeoutException | InterruptedException failure) {
             pending.cancel(true);
             throw failure;

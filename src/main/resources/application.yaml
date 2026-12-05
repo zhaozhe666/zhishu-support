@@ -57,6 +57,24 @@ app:
       dimensions: 2048
       document-timeout: ${KNOWLEDGE_EMBEDDING_DOCUMENT_TIMEOUT:60s} # 上传/重处理的所有向量批次共用
       api-key: ${KNOWLEDGE_EMBEDDING_API_KEY:} # 仅通过环境变量注入，默认留空
+    query-cache:
+      # 可选客户查询向量缓存；禁用时不依赖 Redis、密码或摘要密钥。
+      enabled: ${QUERY_VECTOR_CACHE_ENABLED:false}
+      environment: ${QUERY_VECTOR_CACHE_ENVIRONMENT:}
+      provider: ${QUERY_VECTOR_CACHE_PROVIDER:}
+      # 数字 IPv4，避免请求生命周期中的无界 DNS；跨不可信网络须使用 TLS 隧道。
+      redis-host: ${QUERY_VECTOR_CACHE_REDIS_HOST:127.0.0.1}
+      redis-port: ${QUERY_VECTOR_CACHE_REDIS_PORT:6379}
+      redis-username: ${QUERY_VECTOR_CACHE_REDIS_USERNAME:}
+      redis-password: ${QUERY_VECTOR_CACHE_REDIS_PASSWORD:}
+      # 独立的随机密钥（UTF-8 至少 32 B），绝不能复用模型 API Key。
+      hmac-secret: ${QUERY_VECTOR_CACHE_HMAC_SECRET:}
+      space-version: ${QUERY_VECTOR_CACHE_SPACE_VERSION:1}
+      input-version: ${QUERY_VECTOR_CACHE_INPUT_VERSION:strip-followup-topic-newline-v1}
+      ttl: ${QUERY_VECTOR_CACHE_TTL:24h}
+      read-timeout: ${QUERY_VECTOR_CACHE_READ_TIMEOUT:100ms}
+      command-timeout: ${QUERY_VECTOR_CACHE_COMMAND_TIMEOUT:50ms}
+      write-timeout: ${QUERY_VECTOR_CACHE_WRITE_TIMEOUT:100ms}
   customer-assistant:
     # 初始候选值，真实网关验收前不视为生产阈值。
     # 客户召回的候选片段数量。
@@ -73,7 +91,7 @@ app:
     max-tracked-accounts: ${CUSTOMER_ASSISTANT_MAX_TRACKED_ACCOUNTS:10000}
     # 单实例正在执行的客户问答上限，满时不排队。
     max-concurrent: ${CUSTOMER_ASSISTANT_MAX_CONCURRENT:8}
-    # 接入后共享的请求预算，约束 Embedding 和 Chat。
+    # 接入后共享的请求预算，供缓存、Embedding、召回 SQL、Chat 和来源复核使用。
     request-timeout: ${CUSTOMER_ASSISTANT_REQUEST_TIMEOUT:20s}
     conversation:
       idle-timeout: ${CUSTOMER_ASSISTANT_CONVERSATION_IDLE_TIMEOUT:1h}

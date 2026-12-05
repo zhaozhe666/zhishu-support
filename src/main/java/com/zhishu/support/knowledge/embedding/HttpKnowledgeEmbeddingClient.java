@@ -24,33 +24,40 @@ import java.util.concurrent.TimeoutException;
 import java.util.function.Function;
 
 @Component
-class HttpKnowledgeEmbeddingClient implements KnowledgeEmbeddingClient {
+public class HttpKnowledgeEmbeddingClient implements KnowledgeEmbeddingClient {
 
     private final KnowledgeEmbeddingProperties properties;
     private final Function<Duration, RestClient> restClient;
     private final HttpClient customerHttp;
     private final ObjectMapper json;
+    private final CustomerVectorMetrics metrics;
 
     @Autowired
-    HttpKnowledgeEmbeddingClient(KnowledgeEmbeddingProperties properties, ObjectMapper json) {
+    HttpKnowledgeEmbeddingClient(KnowledgeEmbeddingProperties properties, ObjectMapper json, CustomerVectorMetrics metrics) {
         this(properties, json, HttpClient.newBuilder().connectTimeout(properties.connectTimeout())
-                .followRedirects(HttpClient.Redirect.NEVER).build());
+                .followRedirects(HttpClient.Redirect.NEVER).build(), metrics);
     }
 
-    HttpKnowledgeEmbeddingClient(KnowledgeEmbeddingProperties properties, ObjectMapper json, HttpClient http) {
-        this(properties, createClients(http), json, http);
+    public HttpKnowledgeEmbeddingClient(KnowledgeEmbeddingProperties properties, ObjectMapper json, HttpClient http) {
+        this(properties, json, http, new CustomerVectorMetrics());
+    }
+
+    public HttpKnowledgeEmbeddingClient(KnowledgeEmbeddingProperties properties, ObjectMapper json, HttpClient http,
+                                        CustomerVectorMetrics metrics) {
+        this(properties, createClients(http), json, http, metrics);
     }
 
     HttpKnowledgeEmbeddingClient(KnowledgeEmbeddingProperties properties, Function<Duration, RestClient> restClient) {
-        this(properties, restClient, new ObjectMapper(), HttpClient.newHttpClient());
+        this(properties, restClient, new ObjectMapper(), HttpClient.newHttpClient(), new CustomerVectorMetrics());
     }
 
     private HttpKnowledgeEmbeddingClient(KnowledgeEmbeddingProperties properties, Function<Duration, RestClient> restClient,
-                                         ObjectMapper json, HttpClient customerHttp) {
+                                         ObjectMapper json, HttpClient customerHttp, CustomerVectorMetrics metrics) {
         this.properties = properties;
         this.restClient = restClient;
         this.customerHttp = customerHttp;
         this.json = json;
+        this.metrics = metrics;
     }
 
     private static Function<Duration, RestClient> createClients(HttpClient client) {
@@ -87,10 +94,20 @@ class HttpKnowledgeEmbeddingClient implements KnowledgeEmbeddingClient {
     }
 
     @Override
-    public List<float[]> embedForCustomer(String model, List<String> inputs, Duration timeout) {
+    public void requireCustomerAvailable() {
         if (properties.apiKey() == null || properties.apiKey().isBlank()) {
             throw KnowledgeEmbeddings.unavailable();
         }
+    }
+
+    @Override
+    public List<float[]> embedForCustomer(String model, List<String> inputs, Duration timeout) {
+        requireCustomerAvailable();
+        if (Thread.currentThread().isInterrupted()) {
+            throw KnowledgeEmbeddings.unavailable();
+        }
+        long deadline = System.nanoTime() + timeout.toNanos();
+        boolean[] dispatched = {false};
         try {
             var request = HttpRequest.newBuilder(properties.endpoint()).timeout(timeout)
                     .header("Authorization", "Bearer " + properties.apiKey())
@@ -98,22 +115,40 @@ class HttpKnowledgeEmbeddingClient implements KnowledgeEmbeddingClient {
                     .POST(HttpRequest.BodyPublishers.ofString(json.writeValueAsString(Map.of(
                             "model", model, "input", inputs, "dimensions", properties.dimensions())), StandardCharsets.UTF_8))
                     .build();
-            var response = ModelHttpExchange.await(customerHttp, request, timeout);
+            var remaining = Duration.ofNanos(deadline - System.nanoTime());
+            var response = ModelHttpExchange.await(customerHttp, request, remaining, () -> {
+                dispatched[0] = true;
+                metrics.sent();
+            });
             if (response.statusCode() < 200 || response.statusCode() >= 300) {
                 throw KnowledgeEmbeddings.badResponse();
             }
-            return decode(json.readTree(response.body()), model, inputs.size(), properties.dimensions());
+            var decoded = decode(json.readTree(response.body()), model, inputs.size(), properties.dimensions());
+            for (var vector : decoded) {
+                com.zhishu.support.knowledge.embedding.cache.VectorValidation.validate(vector, properties.dimensions());
+            }
+            metrics.httpSuccess();
+            return decoded;
         } catch (TimeoutException failure) {
+            if (dispatched[0]) {
+                metrics.httpTimeout();
+                metrics.httpCancelled(); // ModelHttpExchange 已向底层 exchange 发出取消。
+            }
             throw customerTimedOut();
         } catch (InterruptedException failure) {
             Thread.currentThread().interrupt();
+            if (dispatched[0]) metrics.httpCancelled();
             throw KnowledgeEmbeddings.unavailable();
         } catch (ExecutionException failure) {
             if (failure.getCause() instanceof HttpTimeoutException) {
+                metrics.httpTimeout();
+                metrics.httpCancelled(); // JDK 请求级截止时间已终止 exchange。
                 throw customerTimedOut();
             }
+            if (dispatched[0]) metrics.httpFailure();
             throw KnowledgeEmbeddings.badResponse();
         } catch (RuntimeException failure) {
+            if (dispatched[0]) metrics.httpFailure();
             throw KnowledgeEmbeddings.badResponse();
         }
     }

@@ -182,6 +182,8 @@ docker compose @composeArgs ps
 
 备份、恢复、V10 的升级前检查和隔离验收命令见[部署与恢复手册](docs/部署与恢复手册.md)。隔离验收不代表已正式上线。
 
+客户查询向量缓存默认关闭。需要隔离验证Redis时，显式使用可选 `docker-compose.query-cache.yml`；配置、关闭回退、2048维兼容性和实测记录见[Redis查询向量缓存验收](docs/Redis查询向量缓存验收.md)。基础开发及登录会话不依赖Redis，不缓存文档、内部建议或AI答案。
+
 认证升级和回滚须使用通过批准散列与 `session-v1` 契约检查的 JAR：`scripts/auth_release_guard.py` 会拒绝旧的无会话认证制品。旧无 sid JWT 默认要求重新登录，不能换取刷新凭证；实际旧令牌存活上界应按旧实例运行配置计算，不能假定代码默认期限。恢复数据库在开放流量前还须执行 `scripts/sql/auth-restore-invalidate.sql` 并更换 JWT 签名密钥，只换密钥不能使旧刷新凭证失效。
 
 反向代理部署时，`AUTH_TRUSTED_PROXY_CIDRS` 只填写实际连接后端的受信代理 IP／CIDR，默认空值表示忽略所有转发头。应用保留 `server.forward-headers-strategy=none`，认证来源解析自行从真实 Socket 对端开始检查信任链。代理须清除来访请求的转发头，再设置自己观察到的 `X-Forwarded-For`；后端入口也应限制为代理可达。不要填 `0.0.0.0/0` 或共享网络来替代代理白名单。刷新来源额度按解析后的客户端分别计数，账号及会话额度仍独立生效；生产 Cookie 的 Secure 配置不依赖转发头。

@@ -39,3 +39,8 @@ uploads/
 !.env.example
 application-local.yml
 application-local.yaml
+
+### Generated Python and local test output ###
+__pycache__/
+*.py[cod]
+/test-output.log

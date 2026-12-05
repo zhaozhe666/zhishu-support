@@ -55,7 +55,7 @@ public class KnowledgeRetrievalService {
 
     @Transactional(propagation = Propagation.NEVER)
     public List<CustomerHit> searchForCustomer(String question, int topK, Supplier<Duration> remaining) {
-        return findCustomerHits(question, topK, () -> embeddings.customerQueryVector(question, remaining.get()),
+        return findCustomerHits(question, topK, () -> embeddings.customerQueryVector(question, remaining),
                 vector -> customerQuery.execute(remaining, () -> chunks.searchForCustomer(vector, embeddings.model(), topK)));
     }
 

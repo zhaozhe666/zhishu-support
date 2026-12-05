@@ -1,0 +1,67 @@
+# Optional overlay. The base compose path remains Redis-free.
+# Read docs/Redis查询向量缓存验收.md before enabling it.
+services:
+  app:
+    environment:
+      SPRING_CONFIG_IMPORT: optional:configtree:/run/secrets/
+      QUERY_VECTOR_CACHE_ENABLED: ${QUERY_VECTOR_CACHE_ENABLED:-true}
+      QUERY_VECTOR_CACHE_ENVIRONMENT: ${QUERY_VECTOR_CACHE_ENVIRONMENT:?Set an isolated environment namespace}
+      QUERY_VECTOR_CACHE_PROVIDER: ${QUERY_VECTOR_CACHE_PROVIDER:?Set a non-secret provider routing identifier}
+      QUERY_VECTOR_CACHE_REDIS_HOST: ${QUERY_VECTOR_CACHE_REDIS_IP:-172.30.18.2}
+      QUERY_VECTOR_CACHE_REDIS_PORT: 6379
+      QUERY_VECTOR_CACHE_SPACE_VERSION: ${QUERY_VECTOR_CACHE_SPACE_VERSION:-1}
+      QUERY_VECTOR_CACHE_INPUT_VERSION: ${QUERY_VECTOR_CACHE_INPUT_VERSION:-strip-followup-topic-newline-v1}
+      QUERY_VECTOR_CACHE_TTL: ${QUERY_VECTOR_CACHE_TTL:-24h}
+      QUERY_VECTOR_CACHE_READ_TIMEOUT: ${QUERY_VECTOR_CACHE_READ_TIMEOUT:-100ms}
+      QUERY_VECTOR_CACHE_COMMAND_TIMEOUT: ${QUERY_VECTOR_CACHE_COMMAND_TIMEOUT:-50ms}
+      QUERY_VECTOR_CACHE_WRITE_TIMEOUT: ${QUERY_VECTOR_CACHE_WRITE_TIMEOUT:-100ms}
+    secrets:
+      - source: query-cache-password
+        target: app.knowledge.query-cache.redis-password
+      - source: query-cache-hmac
+        target: app.knowledge.query-cache.hmac-secret
+    networks:
+      default: {}
+      query-cache: {}
+    # Deliberately no Redis depends_on or health dependency: cache outages fall back.
+
+  query-cache:
+    image: ${QUERY_VECTOR_CACHE_REDIS_IMAGE:-redis:8-alpine}
+    profiles: [query-cache]
+    restart: unless-stopped
+    user: redis
+    read_only: true
+    tmpfs:
+      - /tmp:size=1m,mode=1777
+    mem_limit: ${QUERY_VECTOR_CACHE_MEMORY_LIMIT:-512m}
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    secrets:
+      - query-cache-password
+    command:
+      - /bin/sh
+      - -ec
+      - |
+        cache_password="$$(cat /run/secrets/query-cache-password)"
+        case "$$cache_password" in ''|*[!0-9a-fA-F]*) exit 1 ;; esac
+        test "$${#cache_password}" -eq 64
+        umask 077
+        printf 'bind 0.0.0.0\nport 6379\nprotected-mode yes\nrequirepass %s\nmaxmemory 256mb\nmaxmemory-policy allkeys-lfu\nappendonly no\nsave ""\n' "$$cache_password" > /tmp/query-cache.conf
+        exec redis-server /tmp/query-cache.conf
+    networks:
+      query-cache:
+        ipv4_address: ${QUERY_VECTOR_CACHE_REDIS_IP:-172.30.18.2}
+    # No host port and no data volume: this is a dedicated, rebuildable cache.
+
+networks:
+  query-cache:
+    internal: true
+    ipam:
+      config:
+        - subnet: ${QUERY_VECTOR_CACHE_SUBNET:-172.30.18.0/24}
+
+secrets:
+  query-cache-password:
+    file: ${QUERY_VECTOR_CACHE_PASSWORD_FILE:?Set an absolute path to a dedicated 64-hex-character password file}
+  query-cache-hmac:
+    file: ${QUERY_VECTOR_CACHE_HMAC_FILE:?Set an absolute path to a separate random HMAC secret file}
