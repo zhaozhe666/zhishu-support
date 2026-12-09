@@ -8,7 +8,7 @@ void restoreSession()
 const app = createApp(App).use(router)
 app.mount('#app')
 
-// A history snapshot can outlive the session that rendered it.
+// 历史快照可能比渲染它的会话活得更久：丢弃快照并重新加载，避免展示旧身份的数据。
 window.addEventListener('pagehide', event => {
   if (event.persisted) {
     app.unmount()

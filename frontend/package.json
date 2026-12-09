@@ -1,12 +1,15 @@
 {
   "name": "zhishu-customer-service",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.2.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "typecheck": "vue-tsc --noEmit",
     "build": "vue-tsc --noEmit && vite build",
-    "test": "node --test --loader ./tests/typescript-loader.mjs ./tests/*.test.mjs"
+    "test": "npm run test:auth && npm run test:unit",
+    "test:auth": "node --test --loader ./tests/typescript-loader.mjs ./tests/*.test.mjs",
+    "test:unit": "vitest run"
   },
   "dependencies": {
     "vue": "^3.5.0",
@@ -15,8 +18,11 @@
   "devDependencies": {
     "@types/node": "^22.0.0",
     "@vitejs/plugin-vue": "^6.0.0",
+    "@vue/test-utils": "^2.6.0",
+    "jsdom": "^31.0.1",
     "typescript": "~5.9.3",
     "vite": "^7.3.0",
+    "vitest": "^5.1.2",
     "vue-tsc": "^3.0.0"
   }
 }

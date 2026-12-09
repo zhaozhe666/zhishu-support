@@ -44,3 +44,4 @@ application-local.yaml
 __pycache__/
 *.py[cod]
 /test-output.log
+/.screenshots/
